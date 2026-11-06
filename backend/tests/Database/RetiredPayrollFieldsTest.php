@@ -175,4 +175,17 @@ final class RetiredPayrollFieldsTest extends DatabaseTestCase
         $this->assertSame(0, $art::call('payroll:retired-fields-audit'));
         $this->assertStringContainsString('customDeductions.advance = 75', $art::output());
     }
+    public function test_draft_totals_command_is_read_only_and_prints_stored_and_shown_totals(): void
+    {
+        $before = DB::table('cirt_payroll_draft_employees')->orderBy('id')->pluck('row_payload', 'id')->all();
+        $art = \Illuminate\Support\Facades\Artisan::class;
+        $this->assertSame(0, $art::call('payroll:draft-totals', ['--year' => 2030, '--month' => 1]));
+        $out = $art::output();
+        $this->assertStringContainsString('Draft 2030-01', $out);
+        $this->assertStringContainsString('stored :', $out);
+        $this->assertStringContainsString('shown  :', $out);
+        $this->assertSame(0, $art::call('payroll:draft-totals', ['--year' => 2031, '--month' => 1]));
+        $this->assertStringContainsString('No open draft for 2031-01', $art::output());
+        $this->assertSame($before, DB::table('cirt_payroll_draft_employees')->orderBy('id')->pluck('row_payload', 'id')->all(), 'nothing was written');
+    }
 }
