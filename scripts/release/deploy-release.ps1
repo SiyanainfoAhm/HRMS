@@ -111,6 +111,10 @@ function Get-EnvValue([string]$File, [string]$Key) {
     return (($line -split '=', 2)[1]).Trim().Trim('"').Trim("'")
 }
 
+function Test-PoolExists([string]$Name) {
+    try { [void](Get-WebAppPoolState -Name $Name -ErrorAction Stop); return $true } catch { return $false }
+}
+
 function Wait-Pool([string]$Name, [string]$State, [int]$Seconds = 90) {
     $end = (Get-Date).AddSeconds($Seconds)
     while ((Get-WebAppPoolState -Name $Name).Value -ne $State) {
@@ -284,7 +288,7 @@ try {
     try {
         Import-Module WebAdministration -ErrorAction Stop
         foreach ($p in @($ApiPool, $FrontendPool)) {
-            if (Test-Path -LiteralPath "IIS:\AppPools\$p") { Ok "app pool '$p' exists ($((Get-WebAppPoolState -Name $p).Value))" } else { Bad "app pool '$p' not found"; [void]$failures.Add("pool $p") }
+            if (Test-PoolExists $p) { Ok "app pool '$p' exists ($((Get-WebAppPoolState -Name $p).Value))" } else { Bad "app pool '$p' not found"; [void]$failures.Add("pool $p") }
         }
     } catch { Bad "IIS module / pools: $($_.Exception.Message) (run elevated, IIS management scripts installed)"; [void]$failures.Add('IIS') }
 
@@ -390,6 +394,8 @@ try {
     $auditStage = Join-Path $stage $script:AuditCmdRel
     if (-not (Test-Path -LiteralPath $auditStage)) { throw "The release does not contain $($script:AuditCmdRel)." }
     if (-not (Test-Path -LiteralPath $auditLive)) { $script:State.AuditCmdAdded = $auditLive }
+    $auditDir = Split-Path -Parent $auditLive
+    if (-not (Test-Path -LiteralPath $auditDir)) { New-Item -ItemType Directory -Path $auditDir -Force | Out-Null }
     Copy-Item -LiteralPath $auditStage -Destination $auditLive -Force
     $a = Run $PhpExe @('artisan', 'payroll:retired-fields-audit') $Backend
     if ($a.Code -ne 0) {
