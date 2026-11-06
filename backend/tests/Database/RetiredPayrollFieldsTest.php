@@ -154,4 +154,25 @@ final class RetiredPayrollFieldsTest extends DatabaseTestCase
         $this->assertSame(1, \Illuminate\Support\Facades\Artisan::call('payroll:retired-fields-audit'));
         $this->assertStringContainsString("telephone_allowance, master", \Illuminate\Support\Facades\Artisan::output());
     }
+    public function test_a_non_zero_advance_is_reported_for_information_and_never_fails_the_audit(): void
+    {
+        $art = \Illuminate\Support\Facades\Artisan::class;
+        $this->assertSame(0, $art::call('payroll:retired-fields-audit'));
+        $this->assertStringContainsString('no non-zero Advance anywhere', $art::output());
+
+        $masterId = $this->world->employees[0]['master'];
+        DB::table('cirt_payroll_master')->where('id', $masterId)->update(['advance' => 250]);
+        $this->assertSame(0, $art::call('payroll:retired-fields-audit'), 'Advance never changes the exit code');
+        $out = $art::output();
+        $this->assertStringContainsString('information only', $out);
+        $this->assertStringContainsString('cirt_payroll_master.advance = 250', $out);
+
+        $row = DB::table('cirt_payroll_draft_employees')->join('cirt_payroll_drafts as d', 'd.id', '=', 'cirt_payroll_draft_employees.payroll_draft_id')
+            ->where('d.company_id', $this->world->company)->first(['cirt_payroll_draft_employees.id as rid', 'cirt_payroll_draft_employees.row_payload as payload']);
+        $p = json_decode($row->payload, true);
+        $p['governmentMonthly']['customDeductions']['advance'] = 75;
+        DB::table('cirt_payroll_draft_employees')->where('id', $row->rid)->update(['row_payload' => json_encode($p)]);
+        $this->assertSame(0, $art::call('payroll:retired-fields-audit'));
+        $this->assertStringContainsString('customDeductions.advance = 75', $art::output());
+    }
 }
