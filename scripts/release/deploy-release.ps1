@@ -3,6 +3,7 @@ CIRT Payroll release deploy: server = Windows + IIS, D:\CIRT Payroll (backend\, 
 app pools "CIRT Payroll API" and "CIRT Payroll Frontend". Windows PowerShell 5.1 compatible. Run from an ELEVATED PowerShell.
 
   .\deploy-release.ps1 -ReleaseZip D:\CIRT-RELEASE-2026-11.zip -PreflightOnly     # checks only, changes nothing
+  .\deploy-release.ps1 -ReleaseZip D:\CIRT-RELEASE-2026-11.zip -BackupOnly        # preflight + full database dump + verification, then stops
   .\deploy-release.ps1 -ReleaseZip D:\CIRT-RELEASE-2026-11.zip                    # the real deploy
 
 What it does, in this order (it stops at the first problem; before the pools are stopped nothing live has changed except one
@@ -39,11 +40,13 @@ param(
     [string]$PgRestoreExe,
     [string]$ExpectedZipSha256,
     [switch]$PreflightOnly,
+    [switch]$BackupOnly,
     [switch]$SkipNpmCi
 )
 
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version 2.0
+if ($PreflightOnly -and $BackupOnly) { throw 'Choose -PreflightOnly or -BackupOnly, not both.' }
 
 $script:RunId = Get-Date -Format 'yyyyMMdd-HHmmss'
 $script:State = @{
@@ -143,6 +146,21 @@ function Show-Pools {
 
 $Backend = Join-Path $AppRoot 'backend'
 $Frontend = Join-Path $AppRoot 'frontend'
+
+# The full database backup, identical for the real deploy and for -BackupOnly: pg_dump (custom format), verified by
+# pg_restore --list. Returns @{ Path; Hash; SizeMB }. Throws if the dump fails or cannot be read back.
+function Backup-Database([string]$Dir) {
+    $dump = Join-Path $Dir ("$($script:State.Db)-before-release.dump")
+    Say "pg_dump -> $dump" 'Gray'
+    $r = Run $script:PgDump @('--no-password', '--format=custom', '--no-owner', '--file', $dump, '--dbname', $script:State.Db) $null
+    if ($r.Code -ne 0 -or -not (Test-Path -LiteralPath $dump) -or (Get-Item -LiteralPath $dump).Length -lt 1024) { throw 'The database backup failed. NOTHING was changed.' }
+    $list = Run $script:PgRestore @('--list', $dump) $null -Quiet
+    if ($list.Code -ne 0 -or $list.Output.Length -lt 100) { throw 'The database dump could not be read back (pg_restore --list failed). NOTHING was changed.' }
+    $hash = (Get-FileHash -LiteralPath $dump -Algorithm SHA256).Hash
+    $mb = (Get-Item -LiteralPath $dump).Length / 1MB
+    Ok ("database dump verified: {0:N1} MB, SHA-256 {1}" -f $mb, $hash)
+    return @{ Path = $dump; Hash = $hash; SizeMB = $mb }
+}
 
 # ------------------------------------------------------------------ rollback
 
@@ -349,6 +367,21 @@ try {
     Say ("Release: {0} file(s) to copy, {1} to delete, composer {2}, npm ci {3}." -f $manifest.Count, $delete.Count, $(if ($needComposer) { 'yes' } else { 'no' }), $(if ($needNpm) { 'yes' } else { 'no' }))
     if ($PreflightOnly) { Say 'Preflight only: nothing was changed.' 'Green'; return }
 
+    if ($BackupOnly) {
+        # Same dump and same verification as the real deploy, then stop: no file backup, no audit, no pools, no copy, no migration.
+        Step 'Backup only: full database dump (nothing else is done)'
+        $dbBackupDir = Join-Path $BackupRoot ("db-backup-$script:RunId")
+        New-Item -ItemType Directory -Path $dbBackupDir -Force | Out-Null
+        $res = Backup-Database $dbBackupDir
+        Write-Host ''
+        Write-Host 'DATABASE BACKUP DONE' -ForegroundColor Green
+        Write-Host "  file   : $($res.Path)"
+        Write-Host "  SHA-256: $($res.Hash)"
+        Write-Host ("  size   : {0:N1} MB" -f $res.SizeMB)
+        Say 'Nothing else was done: no file replaced, no app pool touched, no migration run. (The preflight extracted the release zip into the stage folder, which is harmless.)' 'Yellow'
+        return
+    }
+
     # ============================================================== 2. BACKUP
     Step '2. Backup (files, frontend\.next, full database dump)'
     $backup = Join-Path $BackupRoot ("release-$script:RunId")
@@ -378,14 +411,7 @@ try {
         Ok 'frontend\.next backed up'
     } else { Warn 'frontend\.next does not exist: nothing to back up' }
 
-    $dump = Join-Path $backup ("$($script:State.Db)-before-release.dump")
-    $script:State.DumpFile = $dump
-    Say "pg_dump -> $dump" 'Gray'
-    $r = Run $script:PgDump @('--no-password', '--format=custom', '--no-owner', '--file', $dump, '--dbname', $script:State.Db) $null
-    if ($r.Code -ne 0 -or -not (Test-Path -LiteralPath $dump) -or (Get-Item -LiteralPath $dump).Length -lt 1024) { throw 'The database backup failed. NOTHING was changed.' }
-    $list = Run $script:PgRestore @('--list', $dump) $null -Quiet
-    if ($list.Code -ne 0 -or $list.Output.Length -lt 100) { throw 'The database dump could not be read back (pg_restore --list failed). NOTHING was changed.' }
-    Ok ("database dump verified: {0:N1} MB, SHA-256 {1}" -f ((Get-Item -LiteralPath $dump).Length / 1MB), (Get-FileHash -LiteralPath $dump -Algorithm SHA256).Hash)
+    $script:State.DumpFile = (Backup-Database $backup).Path
 
     # ============================================================== 3. AUDIT
     Step '3. Retired fields audit (Special Pay, Std Licence Fee, Telephone Allowance)'
