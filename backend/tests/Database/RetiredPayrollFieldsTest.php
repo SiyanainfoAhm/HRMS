@@ -123,4 +123,35 @@ final class RetiredPayrollFieldsTest extends DatabaseTestCase
         $migration->up();
         $this->assertStringNotContainsString('telephone_allowance', DB::table('cirt_payroll_draft_employees')->where('id', $row->rid)->value('row_payload'));
     }
+    public function test_the_audit_command_catches_telephone_allowance_in_a_draft_and_in_generated_payroll(): void
+    {
+        $this->assertSame(0, \Illuminate\Support\Facades\Artisan::call('payroll:retired-fields-audit'), 'a clean database passes');
+
+        $row = DB::table('cirt_payroll_draft_employees')->join('cirt_payroll_drafts as d', 'd.id', '=', 'cirt_payroll_draft_employees.payroll_draft_id')
+            ->where('d.company_id', $this->world->company)->first(['cirt_payroll_draft_employees.id as rid', 'cirt_payroll_draft_employees.row_payload as payload']);
+        $p = json_decode($row->payload, true);
+        $p['governmentMonthly']['customEarnings']['telephone_allowance'] = 350;
+        DB::table('cirt_payroll_draft_employees')->where('id', $row->rid)->update(['row_payload' => json_encode($p)]);
+        $this->assertSame(1, \Illuminate\Support\Facades\Artisan::call('payroll:retired-fields-audit'));
+        $this->assertStringContainsString('telephone_allowance = 350', \Illuminate\Support\Facades\Artisan::output());
+        $p['governmentMonthly']['customEarnings']['telephone_allowance'] = 0;
+        DB::table('cirt_payroll_draft_employees')->where('id', $row->rid)->update(['row_payload' => json_encode($p)]);
+        $this->assertSame(0, \Illuminate\Support\Facades\Artisan::call('payroll:retired-fields-audit'), 'a zero key is fine');
+
+        // Generated (finalized) payroll: a custom earning bag with an amount.
+        $id = DB::table('cirt_monthly_payroll')->where('company_id', $this->world->company)->value('id');
+        DB::table('cirt_monthly_payroll')->where('id', $id)->update(['custom_earnings' => json_encode(['telephone_allowance' => 200])]);
+        $this->assertSame(1, \Illuminate\Support\Facades\Artisan::call('payroll:retired-fields-audit'));
+        $this->assertStringContainsString('cirt_monthly_payroll.custom_earnings', \Illuminate\Support\Facades\Artisan::output());
+        DB::table('cirt_monthly_payroll')->where('id', $id)->update(['custom_earnings' => json_encode(['telephone_allowance' => 0])]);
+        $this->assertSame(0, \Illuminate\Support\Facades\Artisan::call('payroll:retired-fields-audit'));
+
+        // A stored employee value against the field.
+        DB::table('cirt_payroll_field_values')->insert([
+            'id' => (string) \Illuminate\Support\Str::uuid(), 'company_id' => $this->world->company, 'employee_id' => $this->world->employees[0]['id'], 'payroll_master_id' => $this->world->employees[0]['master'],
+            'field_definition_id' => (string) \Illuminate\Support\Str::uuid(), 'field_key' => 'telephone_allowance', 'field_value' => '500', 'recurrence' => 'recurring', 'created_at' => now(), 'updated_at' => now(),
+        ]);
+        $this->assertSame(1, \Illuminate\Support\Facades\Artisan::call('payroll:retired-fields-audit'));
+        $this->assertStringContainsString("telephone_allowance, master", \Illuminate\Support\Facades\Artisan::output());
+    }
 }
