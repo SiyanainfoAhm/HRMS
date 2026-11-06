@@ -179,8 +179,8 @@ const LEGACY_KEY_BY_LINE: Record<string, string> = {
   other: "OtherDeduction", cpfArrear: "CPF Arr",
 };
 
-type ExportColumn = { header: string; legacyKey: string; group: PayrollExcelGroup };
-const lineColumn = (l: RunPayrollLine, group: PayrollExcelGroup): ExportColumn => ({ header: l.label, legacyKey: LEGACY_KEY_BY_LINE[l.key] ?? l.key, group });
+type ExportColumn = { header: string; legacyKey: string; group: PayrollExcelGroup; /** Payroll Fields key, for "Show in Excel exports". */ fieldKey?: string };
+const lineColumn = (l: RunPayrollLine, group: PayrollExcelGroup): ExportColumn => ({ header: l.label, legacyKey: LEGACY_KEY_BY_LINE[l.key] ?? l.key, group, fieldKey: l.fieldKey });
 
 /**
  * The exported fixed columns, in order, built from the Run Payroll field list (lib/runPayrollFields): identity, the
@@ -191,7 +191,7 @@ const lineColumn = (l: RunPayrollLine, group: PayrollExcelGroup): ExportColumn =
  * or second Net column, ...) is exported.
  */
 const EXPORT_COLUMNS: readonly ExportColumn[] = (() => {
-  const col = (header: string, group: PayrollExcelGroup, legacyKey = header): ExportColumn => ({ header, legacyKey, group });
+  const col = (header: string, group: PayrollExcelGroup, legacyKey = header, fieldKey?: string): ExportColumn => ({ header, legacyKey, group, fieldKey });
   const out: ExportColumn[] = [
     col("AccountNumber", "identity"), col("EmployeeName", "identity"), col("Division", "identity"), col("Department", "identity"),
     col("Designation", "identity"), col("PayLevel", "identity"), col("PayDays", "info"),
@@ -205,7 +205,7 @@ const EXPORT_COLUMNS: readonly ExportColumn[] = (() => {
   }
   out.push(col("Incentive", "earning"), col("PRBonus", "earning"), col("Reimbursement", "earning"), col("GrossTotal", "total_earnings"));
   for (const l of RUN_PAYROLL_DEDUCTION_LINES) out.push(lineColumn(l, "deduction"));
-  out.push(col("GPF", "deduction"), col("TotalDeductions", "total_deductions"), col("NetSalary", "net"));
+  out.push(col("GPF", "deduction", "GPF", "gpf"), col("TotalDeductions", "total_deductions"), col("NetSalary", "net"));
   for (const l of RUN_PAYROLL_EARNING_LINES) if (l.memo) out.push(lineColumn(l, "info"));
   return out;
 })();
@@ -373,7 +373,7 @@ function uniqueExcelLabel(rawLabel: string, cols: DynamicPayrollExcelColumn[]): 
   // A blank or numeric label (e.g. "0") must never become a header: see exportHeaderGuard.
   const trimmed = String(rawLabel ?? "").trim();
   const label = trimmed === "" || Number.isFinite(Number(trimmed)) ? "Custom Field" : trimmed;
-  const taken = new Set([...PAYROLL_EXCEL_HEADER, ...cols.map((c) => c.label)].map((h) => String(h).toLowerCase()));
+  const taken = new Set([...PAYROLL_EXCEL_HEADER, OTHER_EARNINGS_HEADER, OTHER_DEDUCTIONS_HEADER, ...cols.map((c) => c.label)].map((h) => String(h).toLowerCase()));
   return taken.has(label.toLowerCase()) ? `${label} (Custom)` : label;
 }
 
@@ -461,6 +461,121 @@ export function payrollExcelHeaderGroups(
 ): PayrollExcelGroup[] {
   const byLabel = new Map(dynamicCols.map((c) => [c.label, c.group === "earnings" ? "earning" : "deduction"] as const));
   return buildPayrollExcelHeaders(dynamicCols, omit).map((h) => PAYROLL_EXCEL_GROUPS[h] ?? byLabel.get(h) ?? "info");
+}
+
+// ---------------------------------------------------------------- "Show in Excel exports"
+
+/** Catch-all columns that carry the amounts of earnings / deductions left out of an export, so the columns still add up to the totals. */
+export const OTHER_EARNINGS_HEADER = "Other Earnings";
+export const OTHER_DEDUCTIONS_HEADER = "Other Deductions";
+PAYROLL_EXCEL_GROUPS[OTHER_EARNINGS_HEADER] = "earning";
+PAYROLL_EXCEL_GROUPS[OTHER_DEDUCTIONS_HEADER] = "deduction";
+
+type VisibilityField = {
+  fieldKey?: string | null;
+  field_key?: string | null;
+  showInExcelExports?: boolean | null;
+  show_in_excel_exports?: boolean | null;
+};
+
+/** Field keys with "Show in Excel exports" unticked (a field without the setting counts as ticked). */
+export function hiddenExcelFieldKeys(fields: ReadonlyArray<VisibilityField> | null | undefined): Set<string> {
+  const out = new Set<string>();
+  for (const f of fields ?? []) {
+    const shown = f.showInExcelExports ?? f.show_in_excel_exports ?? true;
+    const key = String(f.fieldKey ?? f.field_key ?? "");
+    if (shown === false && key) out.add(key);
+  }
+  return out;
+}
+
+type CountedField = VisibilityField & {
+  fieldGroup?: string | null;
+  field_group?: string | null;
+  includeInTotalEarnings?: boolean | null;
+  include_in_total_earnings?: boolean | null;
+  includeInTotalDeductions?: boolean | null;
+  include_in_total_deductions?: boolean | null;
+};
+
+/** Keys of the fields that are included in Total Earnings / Total Deductions (what an export must keep adding up). */
+export function countedFieldKeys(fields: ReadonlyArray<CountedField> | null | undefined): Set<string> {
+  const out = new Set<string>();
+  for (const f of fields ?? []) {
+    const key = String(f.fieldKey ?? f.field_key ?? "");
+    const group = String(f.fieldGroup ?? f.field_group ?? "");
+    const earn = f.includeInTotalEarnings ?? f.include_in_total_earnings ?? false;
+    const ded = f.includeInTotalDeductions ?? f.include_in_total_deductions ?? false;
+    if (key && ((group === "earnings" && earn) || ((group === "deductions" || group === "statutory") && ded))) out.add(key);
+  }
+  return out;
+}
+
+/**
+ * Applies "Show in Excel exports" to an Employee Detail table (Preview Excel and the finalized export).
+ *
+ * A fixed column whose field is unticked, and an unticked custom column, are left out. What was counted in Gross / Total Deductions
+ * moves into "Other Earnings" / "Other Deductions" (placed right before GrossTotal / TotalDeductions) so every row still adds up; those two
+ * columns only appear when some row has a non-zero amount, so hiding an empty field simply removes its column. Columns that are not part of
+ * a total (the Gross Arrears / Net Arrears / CPF Arr memos) are just dropped. `rowObjects` get the Other values added in place.
+ *
+ * `countedDynamicKeys` = custom field keys that are included in the totals (a custom field outside the totals is dropped, never folded).
+ * Returns the headers to write. TDS Data and CPF / VPF never call this: their layouts are fixed.
+ */
+export function applyExcelVisibility(args: {
+  headers: readonly string[];
+  rowObjects: Array<Record<string, string | number>>;
+  dynamicCols: ReadonlyArray<DynamicPayrollExcelColumn>;
+  hiddenKeys: ReadonlySet<string>;
+  countedDynamicKeys?: ReadonlySet<string>;
+}): string[] {
+  const { headers, rowObjects, dynamicCols, countedDynamicKeys } = args;
+  if (args.hiddenKeys.size === 0) return [...headers];
+  // DA CPF is the CPF Arr amount and the CPF Arr column repeats it as a memo: one choice hides both.
+  const hiddenKeys = new Set(args.hiddenKeys);
+  if (hiddenKeys.has("cpf_arrears") || hiddenKeys.has("da_cpf")) {
+    hiddenKeys.add("cpf_arrears");
+    hiddenKeys.add("da_cpf");
+  }
+  // Memo columns repeat or aggregate other columns (Gross Arrears = DA + TR arrears, CPF Arr = DA CPF): dropping them never moves an amount.
+  const MEMO_LEGACY_KEYS = new Set(["GrossArrears", "Net Arrears", "CPF Arr"]);
+  const kindOf = new Map<string, "earning" | "deduction" | "drop">();
+  for (const c of EXPORT_COLUMNS) {
+    if (!c.fieldKey || !hiddenKeys.has(c.fieldKey)) continue;
+    kindOf.set(c.header, MEMO_LEGACY_KEYS.has(c.legacyKey) ? "drop" : c.group === "earning" ? "earning" : c.group === "deduction" ? "deduction" : "drop");
+  }
+  for (const d of dynamicCols) {
+    const fieldKey = d.key.startsWith("dyn_") ? d.key.slice(4) : d.key;
+    if (!hiddenKeys.has(fieldKey)) continue;
+    const counted = countedDynamicKeys ? countedDynamicKeys.has(fieldKey) : true;
+    kindOf.set(d.label, !counted ? "drop" : d.group === "earnings" ? "earning" : "deduction");
+  }
+  const hiddenHere = headers.filter((h) => kindOf.has(h));
+  if (hiddenHere.length === 0) return [...headers];
+
+  let anyOtherEarnings = false;
+  let anyOtherDeductions = false;
+  for (const row of rowObjects) {
+    let e = 0;
+    let d = 0;
+    for (const h of hiddenHere) {
+      const v = Number(row[h]) || 0;
+      if (kindOf.get(h) === "earning") e += v;
+      else if (kindOf.get(h) === "deduction") d += v;
+    }
+    row[OTHER_EARNINGS_HEADER] = roundMoney(e);
+    row[OTHER_DEDUCTIONS_HEADER] = roundMoney(d);
+    if (Math.abs(e) > 0.004) anyOtherEarnings = true;
+    if (Math.abs(d) > 0.004) anyOtherDeductions = true;
+  }
+  const out: string[] = [];
+  for (const h of headers) {
+    if (h === "GrossTotal" && anyOtherEarnings) out.push(OTHER_EARNINGS_HEADER);
+    if (h === "TotalDeductions" && anyOtherDeductions) out.push(OTHER_DEDUCTIONS_HEADER);
+    if (!kindOf.has(h)) out.push(h);
+  }
+
+  return out;
 }
 
 function dynamicValuesFromGov(

@@ -51,7 +51,7 @@ final class PostPayrollDownloadController extends Controller
         $periods->periodIdsFor($companyId, $months);
         $rows = $this->service->rowsForMonths($companyId, $months);
         abort_if($rows === [], 404, 'No generated payroll was found for the selected months.');
-        $book = $this->service->buildDivisionWise($rows, null, $this->service->settingsDivisionNames($companyId));
+        $book = $this->service->buildDivisionWise($rows, null, $this->service->settingsDivisionNames($companyId), $this->service->hiddenExcelFieldKeys($companyId));
 
         return response()->download($this->service->save($book), 'Division_Wise_'.PeriodReportService::rangeLabel($months).'.xlsx', [
             'Content-Type' => 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
@@ -83,9 +83,9 @@ final class PostPayrollDownloadController extends Controller
 
         $book = match ($type) {
             'cpf' => $this->service->buildCpf($rows, $from, $this->service->employerShareRule((string) $request->user()->company_id)),
-            'division-wise' => $this->service->buildDivisionWise($rows, $from, $this->service->settingsDivisionNames((string) $request->user()->company_id)),
+            'division-wise' => $this->service->buildDivisionWise($rows, $from, $this->service->settingsDivisionNames((string) $request->user()->company_id), $this->service->hiddenExcelFieldKeys((string) $request->user()->company_id)),
             'tds' => $this->service->buildTds($rows),
-            'paybill' => $this->service->buildPaybill($rows, $from),
+            'paybill' => $this->service->buildPaybill($rows, $from, $this->service->hiddenExcelFieldKeys((string) $request->user()->company_id)),
         };
         $name = match ($type) {
             'cpf' => "CPF_{$from}.xlsx", 'division-wise' => "Division_Wise_{$from}.xlsx",

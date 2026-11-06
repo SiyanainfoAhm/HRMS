@@ -79,6 +79,8 @@ Migrations that matter for this rollout, in file-name order (any that live alrea
 | `2026_11_05_100000_add_leave_lines_to_monthly_payroll` | nullable leave columns on generated payroll rows |
 | `2026_11_05_110000_add_employer_share_rule_to_calculation_settings` | three nullable CPF employer-share settings |
 | `2026_11_06_100000_remove_sp_pay_and_std_licence_fee` | CIRT-13: drops the 2 fields (refuses if non-zero anywhere) |
+| `2026_11_06_200000_remove_telephone_allowance_field` | removes the Telephone Allowance field definition (refuses if any non-zero value exists in any json/text column; strips the key only from open drafts and CPF basis lists, never from generated payroll) |
+| `2026_11_07_100000_add_show_in_excel_exports_to_payroll_fields` | adds `show_in_excel_exports` (default ticked for every field) and ticks "Include in total deductions" for every numeric Deductions field that is not ticked (they were all being counted, so no total moves) |
 
 ## 4. Data steps (after the deploy)
 

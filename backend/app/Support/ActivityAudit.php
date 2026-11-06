@@ -60,11 +60,11 @@ final class ActivityAudit
             'ignore' => ['is_system', 'calculation_type', 'default_value', 'dropdown_options'],
             'labels' => ['field_label' => 'Field label', 'field_key' => 'Field key', 'field_group' => 'Group (earning / deduction / info)', 'field_type' => 'Field type',
                 'is_required' => 'Required', 'show_in_payroll_master' => 'Show in Payroll Master', 'show_in_run_payroll' => 'Show in Run Payroll',
-                'show_in_salary_slip' => 'Show in salary slip', 'include_in_total_earnings' => 'Include in total earnings',
+                'show_in_salary_slip' => 'Show in salary slip', 'show_in_excel_exports' => 'Show in Excel exports', 'include_in_total_earnings' => 'Include in total earnings',
                 'include_in_total_deductions' => 'Include in total deductions', 'is_active' => 'Active', 'display_order' => 'Order'],
             'types' => ['display_order' => 'text', 'field_group' => 'text', 'field_type' => 'text'],
             'createShow' => ['field_key', 'field_label', 'field_group', 'field_type', 'include_in_total_earnings', 'include_in_total_deductions',
-                'show_in_payroll_master', 'show_in_run_payroll', 'show_in_salary_slip', 'is_required', 'is_active', 'display_order'],
+                'show_in_payroll_master', 'show_in_run_payroll', 'show_in_salary_slip', 'show_in_excel_exports', 'is_required', 'is_active', 'display_order'],
         ],
         'calculation' => [
             'route' => 'settings/payroll-calculation-settings', 'table' => 'cirt_payroll_calculation_settings', 'where' => 'company', 'entity' => 'Payroll calculation settings',

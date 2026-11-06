@@ -38,7 +38,7 @@ final class PeriodReportController extends Controller
 
         if ($type === 'division-wise') {
             $rows = $this->tds->rowsForMonths($companyId, $months);
-            $table = $this->tds->divisionWiseTable($rows, $this->tds->settingsDivisionNames($companyId));
+            $table = $this->tds->divisionWiseTable($rows, $this->tds->settingsDivisionNames($companyId), $this->tds->hiddenExcelFieldKeys($companyId));
         } elseif ($type === 'tds') {
             $rows = $this->tds->rowsForMonths($companyId, $months);
             $extras = $this->periods->customColumns($companyId, array_map(fn ($r) => [$r['custom_earnings'] ?? null, $r['custom_deductions'] ?? null], $rows));

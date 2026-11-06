@@ -646,7 +646,7 @@ class PayrollDraftService
                     if ($group === 'earnings') {
                         if ($fieldGroup !== 'earnings' || ! ($definition->include_in_total_earnings ?? false)) continue;
                     } else {
-                        $numericDeduction = in_array($fieldGroup, ['statutory', 'deductions'], true) && ($definition->field_type ?? null) === 'number';
+                        $numericDeduction = $fieldGroup === 'statutory' && ($definition->field_type ?? null) === 'number'; // always deducted; a Deductions field follows its tick
                         if (! in_array($fieldGroup, ['deductions', 'statutory'], true) || (! ($definition->include_in_total_deductions ?? false) && ! $numericDeduction)) continue;
                     }
                 }

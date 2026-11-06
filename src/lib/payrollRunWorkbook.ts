@@ -9,12 +9,18 @@ import {
   RUN_PAYROLL_DEDUCTION_LINES,
   RUN_PAYROLL_EARNING_LINES,
   runPayrollSnakeKey,
+  type RunPayrollLine,
 } from "@/lib/runPayrollFields";
 import {
   buildPayrollExcelHeaders,
   buildPayrollExcelRow,
   collectDynamicPayrollExcelColumns,
   retiredEmptyExcelColumns,
+  applyExcelVisibility,
+  countedFieldKeys,
+  hiddenExcelFieldKeys,
+  OTHER_DEDUCTIONS_HEADER,
+  OTHER_EARNINGS_HEADER,
   payrollExcelAmountColumnIndices,
   type DynamicPayrollExcelColumn,
   type GovernmentMonthlyRow,
@@ -79,6 +85,12 @@ export type PayrollWorkbookField = {
   is_active?: boolean;
   showInRunPayroll?: boolean;
   show_in_run_payroll?: boolean;
+  showInExcelExports?: boolean;
+  show_in_excel_exports?: boolean;
+  includeInTotalEarnings?: boolean;
+  include_in_total_earnings?: boolean;
+  includeInTotalDeductions?: boolean;
+  include_in_total_deductions?: boolean;
 };
 
 /** Header lines for the active Run Payroll org filters. Omitted when that filter is "all". */
@@ -187,7 +199,20 @@ function addAmount(map: Record<string, number>, label: string, amount: number) {
   map[label] = (map[label] ?? 0) + amount;
 }
 
-export function aggregatePayrollSummary(rows: PayrollRunExportRow[]) {
+/**
+ * `visibility` = Settings > Payroll Fields > "Show in Excel exports": an unticked field's row is left out and its amount moves into
+ * "Other Earnings" / "Other Deductions" (only when non-zero), so the rows still add up to the totals.
+ */
+export function aggregatePayrollSummary(
+  rows: PayrollRunExportRow[],
+  visibility?: { hiddenKeys: ReadonlySet<string>; countedCustomKeys?: ReadonlySet<string> },
+) {
+  const hiddenKeys = visibility?.hiddenKeys ?? new Set<string>();
+  const customCounted = (key: string): boolean => (visibility?.countedCustomKeys ? visibility.countedCustomKeys.has(key) : true);
+  const lineHidden = (l: RunPayrollLine): boolean =>
+    Boolean(l.fieldKey && (hiddenKeys.has(l.fieldKey) || (l.key === "daCpf" && hiddenKeys.has("cpf_arrears"))));
+  let otherEarnings = 0;
+  let otherDeductions = 0;
   // Heads come from the Run Payroll field list (same labels), so the summary only has heads that exist on the screen.
   const earningLines = RUN_PAYROLL_EARNING_LINES.filter((l) => !l.memo && !RUN_PAYROLL_ARREAR_KEYS.has(l.key));
   const arrearLines = RUN_PAYROLL_EARNING_LINES.filter((l) => RUN_PAYROLL_ARREAR_KEYS.has(l.key));
@@ -219,6 +244,10 @@ export function aggregatePayrollSummary(rows: PayrollRunExportRow[]) {
       for (const [key, amount] of Object.entries(
         parseCustomBag(gm.customEarnings ?? gm.custom_earnings),
       )) {
+        if (hiddenKeys.has(key)) {
+          if (customCounted(key)) otherEarnings += amount;
+          continue;
+        }
         addAmount(earnings, titleFromFieldKey(key), amount);
       }
 
@@ -240,6 +269,10 @@ export function aggregatePayrollSummary(rows: PayrollRunExportRow[]) {
       for (const [key, amount] of Object.entries(
         parseCustomBag(gm.customDeductions ?? gm.custom_deductions),
       )) {
+        if (hiddenKeys.has(key)) {
+          if (customCounted(key)) otherDeductions += amount;
+          continue;
+        }
         addAmount(deductions, titleFromFieldKey(key), amount);
       }
 
@@ -282,15 +315,32 @@ export function aggregatePayrollSummary(rows: PayrollRunExportRow[]) {
     eol: { employees: leave.eol.employees, days: leave.eol.days, amount: roundMoney(leave.eol.amount) },
     total: roundMoney(leave.hpl.amount + leave.eol.amount),
   };
+  // "Show in Excel exports": unticked lines leave the rows and their amounts go to the Other rows.
+  const hiddenDaArrears = arrearLines.some((l) => l.key === "daArrearsPaid" && lineHidden(l));
+  if (hiddenDaArrears) otherEarnings += daArrears;
+  for (const l of earningLines) {
+    if (lineHidden(l) && l.label in earnings) {
+      otherEarnings += earnings[l.label];
+      delete earnings[l.label];
+    }
+  }
+  for (const l of RUN_PAYROLL_DEDUCTION_LINES) {
+    if (lineHidden(l) && l.label in deductions) {
+      otherDeductions += deductions[l.label];
+      delete deductions[l.label];
+    }
+  }
   for (const [map, standard] of [[earnings, standardEarningLabels], [deductions, standardDeductionLabels]] as const) {
     for (const label of Object.keys(map)) if (!standard.has(label) && roundMoney(map[label]) === 0) delete map[label];
   }
+  if (Math.abs(otherEarnings) > 0.004) earnings[OTHER_EARNINGS_HEADER] = roundMoney(otherEarnings);
+  if (Math.abs(otherDeductions) > 0.004) deductions[OTHER_DEDUCTIONS_HEADER] = roundMoney(otherDeductions);
 
   return {
     employeeCount: rows.length,
     earnings,
     /** Earnings-block arrears row: DA Arrears only (TR Arrears are inside Transport, Gross Arrears is an information line). */
-    arrears: { [labelOf("daArrearsPaid")]: daArrears } as Record<string, number>,
+    arrears: (hiddenDaArrears ? {} : { [labelOf("daArrearsPaid")]: daArrears }) as Record<string, number>,
     arrearsInfo,
     leaveInfo,
     deductions,
@@ -393,9 +443,13 @@ export function buildMonthlySummarySheet(
     divisionName?: string | null;
     departmentName?: string | null;
     designationName?: string | null;
+    payrollFields?: PayrollWorkbookField[];
   },
 ): XLSX.WorkSheet {
-  const summary = aggregatePayrollSummary(rows);
+  const summary = aggregatePayrollSummary(rows, {
+    hiddenKeys: hiddenExcelFieldKeys(opts.payrollFields),
+    countedCustomKeys: opts.payrollFields ? countedFieldKeys(opts.payrollFields) : undefined,
+  });
   const exportedAt = new Date().toLocaleString("en-IN", {
     day: "2-digit",
     month: "short",
@@ -717,7 +771,48 @@ export function buildEmployeeDetailSheet(
     exportableFields ? new Set(fieldLabelByKey?.keys()) : undefined,
     fieldGroupByKey,
   );
-  const headers = buildPayrollExcelHeaders(dynamicCols, retiredEmptyExcelColumns(govRows));
+  const fullHeaders = buildPayrollExcelHeaders(dynamicCols, retiredEmptyExcelColumns(govRows));
+  const rowObjs = rows.map((r) => {
+    const gm = governmentMonthlyToDbShape(r.governmentMonthly as Record<string, unknown> | null);
+    const payslip = {
+      employee_user_id: r.employeeUserId,
+      payroll_mode: r.payrollMode ?? "government",
+      bank_account_number: r.bankAccountNumber ?? null,
+      ctc: r.ctc ?? null,
+      gross_pay: r.grossPay ?? null,
+      net_pay: r.netPay ?? null,
+      pay_days: r.payDays ?? null,
+      days_in_month: new Date(opts.year, opts.month, 0).getDate(),
+      deductions: r.deductions ?? null,
+      incentive: r.incentive ?? null,
+      pr_bonus: r.prBonus ?? null,
+      reimbursement: r.reimbursement ?? null,
+      tds: r.tds ?? null,
+    };
+    const rowObj = buildPayrollExcelRow(
+      payslip,
+      String(r.employeeName ?? ""),
+      gm ? { kind: "row", row: gm } : null,
+      dynamicCols,
+      { division: r.division, department: r.department, designation: r.designation },
+    ) as Record<string, string | number>;
+    const calendarDays = Number(gm?.days_in_month ?? payslip.days_in_month ?? 0);
+    const eolDays = Number(gm?.eol_days ?? 0);
+    const hplDays = Number(gm?.hpl_days ?? 0);
+    rowObj.CalendarDays = calendarDays;
+    rowObj.EOLDays = eolDays;
+    rowObj.HPLDays = hplDays;
+    rowObj.EquivalentPayableDays = equivalentPayableDays(calendarDays, eolDays, hplDays);
+    return rowObj;
+  });
+  // Settings > Payroll Fields > "Show in Excel exports": unticked fields leave the sheet, their amounts go to Other Earnings / Other Deductions.
+  const headers = applyExcelVisibility({
+    headers: fullHeaders,
+    rowObjects: rowObjs,
+    dynamicCols,
+    hiddenKeys: hiddenExcelFieldKeys(opts.payrollFields),
+    countedDynamicKeys: opts.payrollFields ? countedFieldKeys(opts.payrollFields) : undefined,
+  });
   assertExportHeaders(headers, "Run Payroll Preview Excel / Extract");
   const amountCols = new Set(payrollExcelAmountColumnIndices(headers));
 
@@ -770,37 +865,7 @@ export function buildEmployeeDetailSheet(
   }
 
   rows.forEach((r, idx) => {
-    const gm = governmentMonthlyToDbShape(r.governmentMonthly as Record<string, unknown> | null);
-    const payslip = {
-      employee_user_id: r.employeeUserId,
-      payroll_mode: r.payrollMode ?? "government",
-      bank_account_number: r.bankAccountNumber ?? null,
-      ctc: r.ctc ?? null,
-      gross_pay: r.grossPay ?? null,
-      net_pay: r.netPay ?? null,
-      pay_days: r.payDays ?? null,
-      days_in_month: new Date(opts.year, opts.month, 0).getDate(),
-      deductions: r.deductions ?? null,
-      incentive: r.incentive ?? null,
-      pr_bonus: r.prBonus ?? null,
-      reimbursement: r.reimbursement ?? null,
-      tds: r.tds ?? null,
-    };
-    const rowObj = buildPayrollExcelRow(
-      payslip,
-      String(r.employeeName ?? ""),
-      gm ? { kind: "row", row: gm } : null,
-      dynamicCols,
-      { division: r.division, department: r.department, designation: r.designation },
-    ) as Record<string, string | number>;
-    const calendarDays = Number(gm?.days_in_month ?? payslip.days_in_month ?? 0);
-    const eolDays = Number(gm?.eol_days ?? 0);
-    const hplDays = Number(gm?.hpl_days ?? 0);
-    rowObj.CalendarDays = calendarDays;
-    rowObj.EOLDays = eolDays;
-    rowObj.HPLDays = hplDays;
-    rowObj.EquivalentPayableDays = equivalentPayableDays(calendarDays, eolDays, hplDays);
-
+    const rowObj = rowObjs[idx];
     const excelRow = dataStart + idx;
     const alt = idx % 2 === 1;
     let remarksLen = 0;

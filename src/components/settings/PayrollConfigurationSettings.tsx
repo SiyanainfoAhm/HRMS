@@ -37,6 +37,7 @@ type FieldFormState = {
   showInPayrollMaster: boolean;
   showInRunPayroll: boolean;
   showInSalarySlip: boolean;
+  showInExcelExports: boolean;
   includeInTotalEarnings: boolean;
   includeInTotalDeductions: boolean;
   isActive: boolean;
@@ -56,6 +57,7 @@ const emptyFieldForm = (): FieldFormState => ({
   showInPayrollMaster: true,
   showInRunPayroll: true,
   showInSalarySlip: true,
+  showInExcelExports: true,
   includeInTotalEarnings: true,
   includeInTotalDeductions: true,
   isActive: true,
@@ -93,6 +95,7 @@ function fieldFromApi(f: PayrollFieldDefinition): FieldFormState {
     showInPayrollMaster: f.showInPayrollMaster,
     showInRunPayroll: f.showInRunPayroll,
     showInSalarySlip: f.showInSalarySlip,
+    showInExcelExports: f.showInExcelExports ?? true,
     includeInTotalEarnings: f.includeInTotalEarnings,
     includeInTotalDeductions: f.includeInTotalDeductions,
     isActive: f.isActive,
@@ -235,6 +238,7 @@ export function PayrollConfigurationSettings() {
       showInPayrollMaster: form.showInPayrollMaster,
       showInRunPayroll: form.showInRunPayroll,
       showInSalarySlip: form.showInSalarySlip,
+      showInExcelExports: form.showInExcelExports,
       includeInTotalEarnings: form.fieldGroup === "earnings" ? form.includeInTotalEarnings : false,
       // Numeric statutory contributions/recoveries are deductions too.  Keep
       // their inclusion choice instead of silently sending false to the API.
@@ -492,6 +496,7 @@ export function PayrollConfigurationSettings() {
                       <th>Master</th>
                       <th>Run</th>
                       <th>Slip</th>
+                      <th>Excel</th>
                       <th>Active</th>
                       <th>Actions</th>
                     </tr>
@@ -514,6 +519,7 @@ export function PayrollConfigurationSettings() {
                         <td>{f.showInPayrollMaster ? "Yes" : "—"}</td>
                         <td>{f.showInRunPayroll ? "Yes" : "—"}</td>
                         <td>{f.showInSalarySlip ? "Yes" : "—"}</td>
+                        <td>{f.showInExcelExports === false ? "—" : "Yes"}</td>
                         <td>
                           <Badge tone={f.isActive ? "success" : "neutral"} className="normal-case">
                             {f.isActive ? "Active" : "Inactive"}
@@ -711,6 +717,11 @@ export function PayrollConfigurationSettings() {
               label="Show in Salary Slip"
               checked={form.showInSalarySlip}
               onChange={(v) => setForm((f) => ({ ...f, showInSalarySlip: v }))}
+            />
+            <Toggle
+              label="Show in Excel exports"
+              checked={form.showInExcelExports}
+              onChange={(v) => setForm((f) => ({ ...f, showInExcelExports: v }))}
             />
             {form.fieldGroup === "earnings" ? (
               <Toggle

@@ -70,6 +70,57 @@ final class PostPayrollDownloadService
         'Custom Deductions' => ['@custom_deductions'], 'TOT.DED.' => ['total_deductions'],
     ];
 
+    /**
+     * Paybill column => the Payroll Fields keys it shows. A column is left out when "Show in Excel exports" is unticked for ALL of its
+     * fields; its amount then moves into the catch-all "Custom Earnings" / "Custom Deductions" column, so the row still adds up.
+     */
+    public const PAYBILL_FIELD_KEYS = [
+        'Basic' => ['gross_basic'], 'D.A.' => ['da'], 'H.R.A.' => ['hra'], 'UNIFORM' => ['uniform_allowance'], 'EWA' => ['extra_work_allowance'],
+        'Trpt.' => ['transport'], 'Medical' => ['medical'], 'DA Arrs.' => ['da_arrears', 'transport_arrears'], 'T.Fees.' => ['education_allowance'],
+        'NDA' => ['night_allowance'], 'Encash' => ['encashment'],
+        'I.T.' => ['income_tax'], 'P.T.' => ['professional_tax'], 'L.I.C.' => ['lic'], 'PF(C)' => ['cpf'], 'PF(V)' => ['vpf'], 'PF(L)' => ['pf_loan'],
+        'P.O.' => ['post_office'], 'CR.SOCY' => ['credit_society'], 'Veh.' => ['vehicle_charge'], 'Elec.' => ['electricity'], 'Water' => ['water'],
+        'Mess' => ['mess'], 'HOR' => ['loan_recovery'], 'WEL' => ['welfare'], 'OTHER' => ['other_deduction'],
+        PayrollLabels::CPF_ARREARS => ['cpf_arrears'], 'Quarter Rent' => ['quarter_rent'], 'HPL+EOL' => ['hpl', 'eol'],
+    ];
+
+    /** Field keys with "Show in Excel exports" unticked (Settings > Payroll Fields). Paybill and Division-Wise honour it; TDS Data and CPF / VPF keep their fixed layouts. @return list<string> */
+    public function hiddenExcelFieldKeys(string $companyId): array
+    {
+        if (! \Illuminate\Support\Facades\Schema::hasColumn('cirt_payroll_field_definitions', 'show_in_excel_exports')) return [];
+
+        return DB::table('cirt_payroll_field_definitions')->where('company_id', $companyId)->where('show_in_excel_exports', false)->pluck('field_key')->map(fn ($k) => (string) $k)->all();
+    }
+
+    /**
+     * Paybill columns after "Show in Excel exports": [visible earnings, visible deductions, hidden earning columns (to fold), hidden deduction columns (to fold)].
+     *
+     * @param  list<string>  $hiddenFieldKeys
+     * @return array{0: array<string, ?list<string>>, 1: array<string, ?list<string>>, 2: array<string, list<string>>, 3: array<string, list<string>>}
+     */
+    public static function paybillColumns(array $hiddenFieldKeys = []): array
+    {
+        $isHidden = static function (string $label) use ($hiddenFieldKeys): bool {
+            $keys = self::PAYBILL_FIELD_KEYS[$label] ?? null;
+
+            return $keys !== null && array_diff($keys, $hiddenFieldKeys) === [];
+        };
+        $split = static function (array $columns) use ($isHidden): array {
+            $visible = [];
+            $folded = [];
+            foreach ($columns as $label => $keys) {
+                if ($isHidden((string) $label)) $folded[$label] = $keys;
+                else $visible[$label] = $keys;
+            }
+
+            return [$visible, $folded];
+        };
+        [$earn, $foldEarn] = $split(self::PAYBILL_EARNINGS);
+        [$ded, $foldDed] = $split(self::PAYBILL_DEDUCTIONS);
+
+        return [$earn, $ded, $foldEarn, $foldDed];
+    }
+
     /** @return list<string> paybill columns that have no payroll source field */
     public static function paybillColumnsWithoutSource(): array
     {
@@ -424,7 +475,11 @@ final class PostPayrollDownloadService
      * @param  list<string>  $settingsNames  division names from Settings
      * @return array{headers: list<string>, rows: list<list<mixed>>, totals: list<mixed>, moneyColumns: list<int>, kinds: list<string>, divisions: array<string, array<string, float|int>>}
      */
-    public function divisionWiseTable(array $rows, array $settingsNames = []): array
+    /**
+     * @param  list<string>  $settingsNames
+     * @param  list<string>  $hiddenFieldKeys  "Show in Excel exports" unticked: the CPF / DA CPF / Total CPF columns follow their fields (Gross, Deductions and Net are totals and always stay)
+     */
+    public function divisionWiseTable(array $rows, array $settingsNames = [], array $hiddenFieldKeys = []): array
     {
         $headers = self::DIVISION_WISE_HEADERS;
         SpreadsheetLayout::assertHeaders($headers, 'Division-Wise Salary');
@@ -484,7 +539,28 @@ final class PostPayrollDownloadService
         $totals = $rows === [] ? array_fill(0, count($headers), null)
             : ['Grand Total', '', $countText($rows), '', null, '', null, '', $grand['gross'], $grand['ded'], $grand['net'], $grand['cpf'], $grand['dacpf'], $grand['totalcpf']];
 
+        $drop = self::divisionColumnsToDrop($hiddenFieldKeys);
+        if ($drop !== []) {
+            $keep = fn (array $list): array => array_values(array_filter($list, fn ($i) => ! in_array($i, $drop, true), ARRAY_FILTER_USE_KEY));
+            $money = [];
+            foreach (self::DIVISION_WISE_MONEY as $i) if (! in_array($i, $drop, true)) $money[] = $i - count(array_filter($drop, fn ($d) => $d < $i));
+            return ['headers' => $keep($headers), 'rows' => array_map($keep, $out), 'totals' => $keep($totals), 'moneyColumns' => $money, 'kinds' => $kinds, 'divisions' => $divisions];
+        }
+
         return ['headers' => $headers, 'rows' => $out, 'totals' => $totals, 'moneyColumns' => self::DIVISION_WISE_MONEY, 'kinds' => $kinds, 'divisions' => $divisions];
+    }
+
+    /** 0-based Division-Wise columns left out: CPF (field cpf), DA CPF (cpf_arrears / da_cpf), Total CPF (when either is). @param list<string> $hiddenFieldKeys @return list<int> */
+    public static function divisionColumnsToDrop(array $hiddenFieldKeys): array
+    {
+        $cpf = in_array('cpf', $hiddenFieldKeys, true);
+        $daCpf = in_array('cpf_arrears', $hiddenFieldKeys, true) || in_array('da_cpf', $hiddenFieldKeys, true);
+        $drop = [];
+        if ($cpf) $drop[] = 11;
+        if ($daCpf) $drop[] = 12;
+        if ($cpf || $daCpf) $drop[] = 13;
+
+        return $drop;
     }
 
     /**
@@ -493,9 +569,10 @@ final class PostPayrollDownloadService
      *
      * @param  list<string>  $settingsNames
      */
-    public function buildDivisionWise(array $rows, ?int $ym = null, array $settingsNames = []): Spreadsheet
+    public function buildDivisionWise(array $rows, ?int $ym = null, array $settingsNames = [], array $hiddenFieldKeys = []): Spreadsheet
     {
-        $t = $this->divisionWiseTable($rows, $settingsNames);
+        $t = $this->divisionWiseTable($rows, $settingsNames, $hiddenFieldKeys);
+        $lastCol = Coordinate::stringFromColumnIndex(count($t['headers']));
         $wb = new Spreadsheet;
         $ws = $wb->getActiveSheet()->setTitle('Division-Wise');
         foreach ($t['headers'] as $i => $label) $ws->setCellValue([$i + 1, 1], $label);
@@ -503,15 +580,15 @@ final class PostPayrollDownloadService
         foreach ($t['rows'] as $n => $values) {
             $this->writeDivisionWiseRow($ws, $line, $values);
             if ($t['kinds'][$n] === 'subtotal') {
-                $ws->getStyle("A{$line}:N{$line}")->getFont()->setBold(true);
-                $ws->getStyle("A{$line}:N{$line}")->getFill()->setFillType(Fill::FILL_SOLID)->getStartColor()->setRGB('F2F2F2');
+                $ws->getStyle("A{$line}:{$lastCol}{$line}")->getFont()->setBold(true);
+                $ws->getStyle("A{$line}:{$lastCol}{$line}")->getFill()->setFillType(Fill::FILL_SOLID)->getStartColor()->setRGB('F2F2F2');
             }
             $line++;
         }
         if ($rows !== []) {
             $this->writeDivisionWiseRow($ws, $line, $t['totals']);
-            $ws->getStyle("A{$line}:N{$line}")->getFont()->setBold(true);
-            $ws->getStyle("A{$line}:N{$line}")->getFill()->setFillType(Fill::FILL_SOLID)->getStartColor()->setRGB('D9D9D9');
+            $ws->getStyle("A{$line}:{$lastCol}{$line}")->getFont()->setBold(true);
+            $ws->getStyle("A{$line}:{$lastCol}{$line}")->getFill()->setFillType(Fill::FILL_SOLID)->getStartColor()->setRGB('D9D9D9');
         }
         SpreadsheetLayout::finish($ws, [
             'header_row' => 1, 'freeze' => 'D2', 'landscape' => true, 'fit_width' => true,
@@ -521,7 +598,7 @@ final class PostPayrollDownloadService
 
         $months = array_values(array_unique(array_map(fn ($r) => $r['_ym'] ?? 0, $rows)));
         if (count($months) === 1) {
-            $this->divisionSummarySheets($wb, $rows, $ym ?? $months[0], $settingsNames);
+            $this->divisionSummarySheets($wb, $rows, $ym ?? $months[0], $settingsNames, ! in_array('cpf', $hiddenFieldKeys, true));
         }
 
         return $wb;
@@ -542,8 +619,9 @@ final class PostPayrollDownloadService
      *
      * @param  list<string>  $settingsNames
      */
-    private function divisionSummarySheets(Spreadsheet $wb, array $rows, int $ym, array $settingsNames): void
+    private function divisionSummarySheets(Spreadsheet $wb, array $rows, int $ym, array $settingsNames, bool $showCpf = true): void
     {
+        $lastCol = $showCpf ? 'I' : 'G';
         $month = self::monthName($ym);
         $gross = $count = $cpf = $level = [];
         $divisions = [];
@@ -563,9 +641,11 @@ final class PostPayrollDownloadService
         // Sheet 2: Division (gross by category)
         $ws = $wb->createSheet()->setTitle('Division');
         $ws->setCellValue('A1', 'Salary Details for '.$month)->setCellValue('A2', 'Gross Salary');
-        $this->sheetHeader($ws, 3, ['PARTICULAR', ...self::CATEGORIES, 'CPF']);
-        $ws->setCellValue('H4', 'CIRT')->setCellValue('I4', 'CONTRACT');
-        $ws->mergeCells('H3:I3'); // "CPF" spans both sub-columns, so I3 is not a blank header
+        $this->sheetHeader($ws, 3, ['PARTICULAR', ...self::CATEGORIES, ...($showCpf ? ['CPF'] : [])]);
+        if ($showCpf) {
+            $ws->setCellValue('H4', 'CIRT')->setCellValue('I4', 'CONTRACT');
+            $ws->mergeCells('H3:I3'); // "CPF" spans both sub-columns, so I3 is not a blank header
+        }
         $r0 = 5;
         foreach ($divisions as $i => $div) {
             $row = $r0 + $i;
@@ -573,15 +653,15 @@ final class PostPayrollDownloadService
             foreach (self::CATEGORIES as $c => $cat) {
                 $ws->setCellValue(Coordinate::stringFromColumnIndex($c + 2).$row, round($gross[$div][$cat] ?? 0, 2));
             }
-            $ws->setCellValue("H{$row}", round($cpf[$div]['CIRT'] ?? 0, 2))->setCellValue("I{$row}", round($cpf[$div]['CONTRACT'] ?? 0, 2));
+            if ($showCpf) $ws->setCellValue("H{$row}", round($cpf[$div]['CIRT'] ?? 0, 2))->setCellValue("I{$row}", round($cpf[$div]['CONTRACT'] ?? 0, 2));
         }
         $last = $r0 + count($divisions) - 1;
         $tot = $last + 1;
         $ws->setCellValue("A{$tot}", 'TOTAL');
-        foreach (range('B', 'I') as $col) $ws->setCellValue("{$col}{$tot}", "=SUM({$col}{$r0}:{$col}{$last})");
+        foreach (range('B', $lastCol) as $col) $ws->setCellValue("{$col}{$tot}", "=SUM({$col}{$r0}:{$col}{$last})");
         $ws->setCellValue('A'.($tot + 1), 'GRAND TOTAL')->setCellValue('B'.($tot + 1), "=B{$tot}+C{$tot}+D{$tot}+E{$tot}+F{$tot}+G{$tot}");
-        $ws->getStyle("A{$tot}:I".($tot + 1))->getFont()->setBold(true);
-        $ws->getStyle("B{$r0}:I".($tot + 1))->getNumberFormat()->setFormatCode('#,##0');
+        $ws->getStyle("A{$tot}:{$lastCol}".($tot + 1))->getFont()->setBold(true);
+        $ws->getStyle("B{$r0}:{$lastCol}".($tot + 1))->getNumberFormat()->setFormatCode('#,##0');
         SpreadsheetLayout::finish($ws, ['header_row' => 3, 'last_header_row' => 4, 'freeze' => 'B5', 'landscape' => true, 'fit_width' => true, 'wrap_columns' => ['A']]);
 
         // Sheet 3: Count
@@ -814,11 +894,21 @@ final class PostPayrollDownloadService
 
     // ---------------------------------------------------------------- Paybill
 
-    public function buildPaybill(array $rows, int $ym): Spreadsheet
+    /** @param list<string> $hiddenFieldKeys */
+    public function buildPaybill(array $rows, int $ym, array $hiddenFieldKeys = []): Spreadsheet
     {
+        [$earn, $ded, $foldEarn, $foldDed] = self::paybillColumns($hiddenFieldKeys);
+        // One value of a visible column; the catch-all columns also carry the amounts of the columns left out.
+        $cell = static function (array $r, string $label, ?array $keys) use ($foldEarn, $foldDed): float|int|null {
+            $v = $keys === null ? null : round(self::sum($r, $keys), 2);
+            if ($label === 'Custom Earnings' && $foldEarn !== []) $v = round(($v ?? 0) + array_sum(array_map(fn ($k) => round(self::sum($r, $k), 2), $foldEarn)), 2);
+            if ($label === 'Custom Deductions' && $foldDed !== []) $v = round(($v ?? 0) + array_sum(array_map(fn ($k) => round(self::sum($r, $k), 2), $foldDed)), 2);
+
+            return $v;
+        };
         $wb = new Spreadsheet;
         $ws = $wb->getActiveSheet()->setTitle('Paybill');
-        $headers = ['Sr', 'Name', 'Emp.Code', 'CPF No.', 'P Level', 'Basic @', ...array_keys(self::PAYBILL_EARNINGS), ...array_keys(self::PAYBILL_DEDUCTIONS), 'Total Pay', 'Total Deduction', 'Net Pay', 'Remark'];
+        $headers = ['Sr', 'Name', 'Emp.Code', 'CPF No.', 'P Level', 'Basic @', ...array_keys($earn), ...array_keys($ded), 'Total Pay', 'Total Deduction', 'Net Pay', 'Remark'];
         $ws->setCellValue('A1', 'C.I.R.T., PUNE 411 026   Salary for '.strtoupper(self::monthName($ym)));
         $ws->getStyle('A1')->getFont()->setBold(true);
         $this->sheetHeader($ws, 3, $headers);
@@ -826,8 +916,8 @@ final class PostPayrollDownloadService
         foreach ($rows as $i => $r) {
             $m = $r['_master'];
             $vals = [$i + 1, $m['name'] ?? '', $m['employee_code'] ?? '', (string) ($m['cpf_no'] ?? ''),(int) ($r['pay_level'] ?? 0), self::n($r, 'basic_actual')];
-            foreach ([...self::PAYBILL_EARNINGS, ...self::PAYBILL_DEDUCTIONS] as $keys) {
-                $vals[] = $keys === null ? null : round(self::sum($r, $keys), 2);
+            foreach ([...$earn, ...$ded] as $label => $keys) {
+                $vals[] = $cell($r, (string) $label, $keys);
             }
             array_push($vals, self::n($r, 'total_earnings'), self::n($r, 'total_deductions'), self::n($r, 'net_salary'), $r['leave_remarks'] ?? '');
             foreach ($vals as $c => $v) {
@@ -852,12 +942,12 @@ final class PostPayrollDownloadService
             $p++;
             $ps->setCellValue("A{$p}", ($i + 1).' '.($m['name'] ?? ''))->setCellValue("H{$p}", 'Emp.Code '.($m['employee_code'] ?? '').'  CPF No.: '.($m['cpf_no'] ?? ''))->setCellValue('K'.$p, 'P_LEVEL : '.(int) ($r['pay_level'] ?? 0));
             $p++;
-            foreach ([array_keys(self::PAYBILL_EARNINGS), array_keys(self::PAYBILL_DEDUCTIONS)] as $set) {
+            foreach ([array_keys($earn), array_keys($ded)] as $set) {
                 foreach (array_chunk($set, 15) as $chunk) {
                     foreach ($chunk as $c => $label) {
                         $ps->setCellValue([$c + 1, $p], $label);
-                        $keys = (self::PAYBILL_EARNINGS + self::PAYBILL_DEDUCTIONS)[$label] ?? null;
-                        $ps->setCellValue([$c + 1, $p + 1], $keys === null ? 0 : round(self::sum($r, $keys), 2));
+                        $keys = ($earn + $ded)[$label] ?? null;
+                        $ps->setCellValue([$c + 1, $p + 1], $cell($r, (string) $label, $keys) ?? 0);
                     }
                     $ps->getStyle("A{$p}:O{$p}")->getFont()->setBold(true);
                     $p += 2;
