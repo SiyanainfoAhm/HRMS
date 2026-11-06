@@ -27,6 +27,11 @@ Local copies: the two sheets are in the repo root, `leave_edits.json` is in `bac
 Sheet matching: the two sheets match the draft row by the employee's **name in the app** (column "Name in app"); a name that matches
 other than exactly one draft row is skipped and reported. The column "Now in app: ..." is the safety check (see rules above).
 
+## 0b. Running it on the server: one script
+
+`scripts/release/rollout-oct-2026.ps1` (bundle built by `php scripts/release/build-rollout-bundle.php` into `CIRT-ROLLOUT-OCT2026\`: the script, the two sheets, `leave_edits.json`, `draft-edit-replay.ts`, three command files, `ROLLOUT-FILES.sha256`). It runs preflight, a verified full database dump, installs the files, then D1b, D1c, D4, D5, D6, D7, D8, D9 in order, each as a dry run followed by a typed confirmation, and ends with the final check (October Gross 1,14,12,817 | Total Deductions 27,83,121 | Net 86,29,696 | CPF 10,01,144 | DA CPF 43,495 | Special Allowance 8,600 | Quarter Rent 15,690 for 21 | employee 042 gross 1,14,223 / net 88,325) and the read-only stale-arrears report (`payroll:master-arrears-report`).
+A SKIP line from a sheet step (the draft does not hold the value the sheet says is now in the app) stops the run, except the 2 sheet rows without a name. Re-run with `-StartAt <step>` to resume.
+
 ## 1. Order
 
 | # | Step | Where | Changes |
@@ -127,7 +132,10 @@ Local: 81 employees changed. Expected after: sum of DA arrears 378,930, TR arrea
 Local: 55 employees. Expected after: sum of Encash. 2,295,106. Local deltas: Gross +2,206,434, Net +2,206,434, deductions 0.
 
 ### D6. Leave lines (017, 005) and Transport 0 (077)
-Needs Node on the server: the row is calculated by the same code the screen uses, run with the pinned local `tsx` (`node node_modules\tsx\dist\cli.mjs scripts\draft-edit-replay.ts`; `tsx` 4.23.15 is a devDependency installed by `npm ci`, nothing is downloaded at run time, see open item C). Check first: `Test-Path <live>\node_modules\tsx\dist\cli.mjs` must be True, otherwise run `npm ci` in `<live>` (or run this one step from the staged build). The command stops with a clear message if tsx is missing.
+Needs Node on the server. The row is calculated by the same code the screen uses, run with the pinned `tsx` from the frontend folder:
+`node node_modules	sx\dist\cli.mjs scripts\draft-edit-replay.ts`, working directory = the folder that holds `src`, `node_modules`, `scripts` and `tsconfig.json`.
+The command finds that folder itself: the repo root (local layout) or `<live>rontend` (server layout: `backend\` and `frontend\` only), or `--frontend-dir=<folder>`.
+On the server `scripts\draft-edit-replay.ts` is not part of the release: the rollout script copies it to `frontend\scripts\` (and installs the fixed `ApplyLeaveLines.php`). `tsx` comes from `npm ci` in `frontend\` (the release's `package.json` pins it). If a file is missing the command stops and names it.
 ```powershell
 <php> artisan payroll:apply-leave-lines --year=2026 --month=10 --user=admin@cirtindia.com --note="Leave deduction Ref ADM:Gen:1521 dtd 27.10.2026" --edits=D:\hrms-rollout\leave_edits.json
 <php> artisan payroll:apply-leave-lines --year=2026 --month=10 --user=admin@cirtindia.com --note="Leave deduction Ref ADM:Gen:1521 dtd 27.10.2026" --edits=D:\hrms-rollout\leave_edits.json --apply

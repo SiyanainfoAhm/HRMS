@@ -33,6 +33,7 @@ class ApplyLeaveLines extends Command
         {--user= : Email or id of the audit user (required)}
         {--note= : Reason stored in each audit entry}
         {--edits= : JSON file with the edits (see the class comment; required)}
+        {--frontend-dir= : Folder with src, node_modules\tsx and scripts\draft-edit-replay.ts (default: found automatically, see below)}
         {--apply : Save (default is a dry run)}';
 
     protected $description = 'Enter the agreed leave lines / zero Transport into the open draft (dry run unless --apply)';
@@ -88,10 +89,26 @@ class ApplyLeaveLines extends Command
         $in = $dir.DIRECTORY_SEPARATOR.'in.json';
         $out = $dir.DIRECTORY_SEPARATOR.'out.json';
         file_put_contents($in, json_encode(['preview' => $preview, 'draft' => $shown->values()->all(), 'edits' => $edits, 'year' => $year, 'month' => $month]));
-        $root = dirname(base_path());
-        // tsx is a pinned devDependency (npm ci installs it); never fetched from the registry at run time.
+        // Where the row calculation lives. Repo layout: <root>\src + <root>\node_modules + <root>\scripts. Server layout (backend\ and
+        // frontend\ only): <root>\frontend\src + frontend\node_modules + frontend\scripts. The folder must also hold tsconfig.json
+        // (the "@/..." imports) and is the working directory of the run. tsx is a pinned devDependency (npm ci installs it); never fetched at run time.
+        $appRoot = dirname(base_path());
+        $given = (string) $this->option('frontend-dir');
+        $candidates = $given !== '' ? [$given] : [$appRoot, $appRoot.DIRECTORY_SEPARATOR.'frontend'];
+        $root = null;
+        $missing = [];
+        foreach ($candidates as $c) {
+            $need = ['src'.DIRECTORY_SEPARATOR.'lib'.DIRECTORY_SEPARATOR.'govRunRowCompute.ts', 'scripts'.DIRECTORY_SEPARATOR.'draft-edit-replay.ts', 'node_modules'.DIRECTORY_SEPARATOR.'tsx'.DIRECTORY_SEPARATOR.'dist'.DIRECTORY_SEPARATOR.'cli.mjs', 'tsconfig.json'];
+            $gone = array_values(array_filter($need, fn ($n) => ! is_file($c.DIRECTORY_SEPARATOR.$n)));
+            if ($gone === []) { $root = $c; break; }
+            $missing[] = $c.' lacks: '.implode(', ', $gone);
+        }
+        if ($root === null) {
+            $this->error("The row calculation cannot run. Looked in:\n  ".implode("\n  ", $missing)."\nCopy scripts\draft-edit-replay.ts into <frontend>\scripts\, and run npm ci in <frontend> if tsx is missing.");
+            return self::FAILURE;
+        }
+        $this->line("Row calculation: {$root}");
         $tsx = $root.DIRECTORY_SEPARATOR.'node_modules'.DIRECTORY_SEPARATOR.'tsx'.DIRECTORY_SEPARATOR.'dist'.DIRECTORY_SEPARATOR.'cli.mjs';
-        if (! is_file($tsx)) { $this->error("tsx is not installed ($tsx). Run npm ci in $root."); return self::FAILURE; }
         $cmd = 'node '.escapeshellarg($tsx).' scripts/draft-edit-replay.ts '.escapeshellarg($in).' '.escapeshellarg($out);
         $proc = proc_open($cmd, [1 => ['pipe', 'w'], 2 => ['pipe', 'w']], $pipes, $root);
         $stdout = stream_get_contents($pipes[1]); $stderr = stream_get_contents($pipes[2]);
