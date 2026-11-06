@@ -160,7 +160,7 @@ final class PeriodReportTest extends DatabaseTestCase
         $this->assertArrayHasKey('tmp_old_inactive', $cols['earnings'], 'inactive but holds a value: not dropped');
         $this->assertArrayNotHasKey('tmp_old_unused', $cols['earnings'], 'inactive and empty: hidden');
         $this->assertSame('tmp_unknown', $cols['earnings']['tmp_unknown'], 'saved key with no definition: not dropped');
-        $this->assertArrayNotHasKey('telephone_allowance', $cols['earnings'], 'has its own fixed column in Export Employee Payroll');
+        $this->assertArrayNotHasKey('telephone_allowance', $cols['earnings'], 'Telephone Allowance is a removed field');
 
         // TDS Data: preview table and Excel.
         $all = $svc->customColumns($company, [], []);
@@ -256,7 +256,8 @@ final class PeriodReportTest extends DatabaseTestCase
         $this->assertTrue($pos['CPF Arr'] < $pos['Beta Ded'] && $pos['Beta Ded'] < $pos['Advance'] && $pos['Advance'] + 1 === $pos['Total Deductions'], 'CPF Arr, custom deductions incl. Advance, then Total Deductions');
         $this->assertSame($pos['Total Deductions'] + 1, $pos['Net Salary']);
         $this->assertSame($pos['Net Salary'] + 1, $pos['Net Arrears'], 'Net Arrears is a memo column after Net Salary');
-        $this->assertSame($pos['Telephone Allowance'], array_search('Telephone Allowance', $headers, true), 'Telephone Allowance and GPF keep their fixed columns');
+        $this->assertArrayNotHasKey('Telephone Allowance', $pos, 'Telephone Allowance is a removed field and has no column');
+        $this->assertArrayHasKey('GPF', $pos, 'GPF keeps its fixed column');
 
         $period = new HrmsPayrollPeriod;
         $period->id = 'p-may';

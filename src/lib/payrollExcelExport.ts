@@ -33,7 +33,6 @@ const PAYROLL_EXCEL_LEGACY_HEADER = [
   "NightAllowanceEligible",
   "UniformAllowance",
   "EducationAllowance",
-  "TelephoneAllowance",
   "DAArrears",
   "TransportArrears",
   "GrossArrears",
@@ -112,7 +111,6 @@ const PAYROLL_EXCEL_LEGACY_GROUPS: Record<(typeof PAYROLL_EXCEL_LEGACY_HEADER)[n
   "NightAllowanceEligible": "info",
   "UniformAllowance": "earning",
   "EducationAllowance": "earning",
-  "TelephoneAllowance": "earning",
   "DAArrears": "earning",
   "TransportArrears": "earning",
   "GrossArrears": "earning",
@@ -187,7 +185,7 @@ const lineColumn = (l: RunPayrollLine, group: PayrollExcelGroup): ExportColumn =
 /**
  * The exported fixed columns, in order, built from the Run Payroll field list (lib/runPayrollFields): identity, the
  * earnings lines (screen order and labels, CPF Arr right after Gross Arrears), the deduction lines, then the totals and the Net Arrears memo.
- * Telephone Allowance and GPF are configurable fields with a fixed place; Incentive / PR Bonus / Reimbursement are the
+ * GPF is a configurable field with a fixed place; Incentive / PR Bonus / Reimbursement are the
  * side-panel earnings of the screen; EncashmentDA is a retired line that is only emitted while a row still carries it.
  * Nothing that is not on Run Payroll (CTC, TDS, PF/ESIC, night-allowance internals, a second Quarter Rent
  * or second Net column, ...) is exported.
@@ -201,7 +199,6 @@ const EXPORT_COLUMNS: readonly ExportColumn[] = (() => {
   for (const l of RUN_PAYROLL_EARNING_LINES) {
     if (l.memo) continue;
     out.push(lineColumn(l, "earning"));
-    if (l.key === "educationAllowancePaid") out.push(col("TelephoneAllowance", "earning"));
     if (l.key === "encashmentPaid") out.push(col("EncashmentDA", "earning"));
     // CPF Arr sits with the arrears (DA, TR, Gross, CPF Arr, Net): a memo whose amount is the DA CPF deduction, not a deduction column.
     if (l.key === "grossArrear") out.push(lineColumn(RUN_PAYROLL_CPF_ARREAR_LINE, "info"));
@@ -354,12 +351,12 @@ function titleFromFieldKey(key: string): string {
 
 // These are configurable employee-level values, but have a fixed accounting
 // classification in every payroll export. Keeping them out of the generic
-// dynamic tail prevents a second GPF/Telephone column.
-const CANONICAL_CUSTOM_EXPORT_KEYS = new Set(["telephone_allowance", "gpf"]);
+// dynamic tail prevents a second GPF column.
+const CANONICAL_CUSTOM_EXPORT_KEYS = new Set(["gpf"]);
 const FIXED_PAYROLL_EXPORT_KEYS = new Set([
   "gross_basic", "basic", "da", "transport", "hra", "medical",
   "extra_work_allowance", "night_allowance", "uniform_allowance", "education_allowance",
-  "telephone_allowance", "encashment", "da_arrears", "transport_arrears", "gross_arrears",
+  "encashment", "da_arrears", "transport_arrears", "gross_arrears",
   "income_tax", "professional_tax", "lic", "cpf", "da_cpf", "gpf", "vpf", "post_office",
   "credit_society", "electricity", "water", "mess", "loan_recovery", "welfare", "hpl", "eol",
   "quarter_rent", "other_deduction",
@@ -537,7 +534,6 @@ function govFromComputed(
     NightAllowanceEligible: c.nightAllowanceEligible === false ? "No" : "Yes",
     UniformAllowance: c.uniformAllowancePaid,
     EducationAllowance: c.educationAllowancePaid,
-    TelephoneAllowance: customAmount(c.customEarnings, "telephone_allowance"),
     DAArrears: c.daArrearsPaid,
     TransportArrears: c.transportArrearsPaid,
     GrossArrears: n((c as unknown as Record<string, unknown>).grossArrear),
@@ -614,7 +610,6 @@ function govFromDbRow(
     NightAllowanceEligible: r.night_allowance_eligible === false ? "No" : "Yes",
     UniformAllowance: n(r.uniform_allowance_paid),
     EducationAllowance: n(r.education_allowance_paid),
-    TelephoneAllowance: customAmount(r.custom_earnings, "telephone_allowance"),
     DAArrears: n(r.da_arrears_paid),
     TransportArrears: n(r.transport_arrears_paid),
     GrossArrears: n(r.gross_arrear),
@@ -720,7 +715,6 @@ function buildLegacyPayrollExcelRow(
     NightAllowanceEligible: "Yes",
     UniformAllowance: 0,
     EducationAllowance: 0,
-    TelephoneAllowance: 0,
     DAArrears: 0,
     TransportArrears: 0,
     GrossArrears: 0,

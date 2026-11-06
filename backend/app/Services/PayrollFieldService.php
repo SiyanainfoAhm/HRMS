@@ -172,6 +172,7 @@ class PayrollFieldService
 
         $group = (string) ($data['field_group'] ?? $data['fieldGroup'] ?? 'earnings');
         $fieldType = (string) ($data['field_type'] ?? $data['fieldType'] ?? 'number');
+        $this->assertDropdownAllowed($group, $fieldType);
         $calculationType = (string) ($data['calculation_type'] ?? $data['calculationType'] ?? 'manual_entry');
         $this->assertSupportedCustomCalculationType($calculationType);
         $includeEarnings = (bool) ($data['include_in_total_earnings'] ?? $data['includeInTotalEarnings'] ?? false);
@@ -248,6 +249,10 @@ class PayrollFieldService
         $newType = (string) ($data['field_type'] ?? $data['fieldType'] ?? $field->field_type);
         $newGroup = (string) ($data['field_group'] ?? $data['fieldGroup'] ?? $field->field_group);
         $newCalculationType = (string) ($data['calculation_type'] ?? $data['calculationType'] ?? $field->calculation_type);
+        // Only a change INTO "dropdown under Earnings / Deductions" is refused: an older such field can still be (de)activated.
+        if ($newType !== $field->field_type || $newGroup !== $field->field_group) {
+            $this->assertDropdownAllowed($newGroup, $newType);
+        }
         if (! $field->is_system
             && $newCalculationType !== $field->calculation_type
             && (array_key_exists('calculation_type', $data) || array_key_exists('calculationType', $data))) {
@@ -798,10 +803,7 @@ class PayrollFieldService
         $fields = HrmsPayrollFieldDefinition::query()
             ->where('company_id', $companyId)
             ->where('is_active', true)
-            ->where(function ($query): void {
-                $query->where('is_system', false)
-                    ->orWhere('field_key', 'telephone_allowance');
-            })
+            ->where('is_system', false)
             ->where('field_group', 'earnings')
             ->where('include_in_total_earnings', true)
             ->get();
@@ -856,10 +858,7 @@ class PayrollFieldService
         $fields = HrmsPayrollFieldDefinition::query()
             ->where('company_id', $companyId)
             ->where('is_active', true)
-            ->where(function ($query): void {
-                $query->where('is_system', false)
-                    ->orWhere('field_key', 'telephone_allowance');
-            })
+            ->where('is_system', false)
             ->where('field_group', 'earnings')
             ->get();
 
@@ -930,6 +929,16 @@ class PayrollFieldService
         }
 
         return HrmsPayrollFieldValue::query()->where('field_definition_id', $field->id)->exists();
+    }
+
+    /** Earnings and Deductions fields hold amounts, so a Dropdown (a list of text choices) is not allowed for them. */
+    private function assertDropdownAllowed(string $group, string $type): void
+    {
+        if ($type === 'dropdown' && in_array($group, ['earnings', 'deductions'], true)) {
+            throw ValidationException::withMessages([
+                'field_type' => ['Dropdown is not available for Earnings or Deductions fields. Use Number (or Percentage).'],
+            ]);
+        }
     }
 
     /**

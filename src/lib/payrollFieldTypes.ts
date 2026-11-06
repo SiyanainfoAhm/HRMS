@@ -87,6 +87,11 @@ export const FIELD_TYPES = [
   { value: "dropdown", label: "Dropdown" },
 ];
 
+/** Earnings and Deductions fields hold amounts, so a Dropdown (list of text choices) is not offered for them. */
+export function fieldTypesForGroup(group: string): typeof FIELD_TYPES {
+  return group === "earnings" || group === "deductions" ? FIELD_TYPES.filter((t) => t.value !== "dropdown") : FIELD_TYPES;
+}
+
 export const CALCULATION_TYPES = [
   { value: "manual_entry", label: "Manual Entry" },
   { value: "fixed_amount", label: "Fixed Amount" },

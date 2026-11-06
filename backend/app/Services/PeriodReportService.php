@@ -16,7 +16,7 @@ final class PeriodReportService
     public const MAX_MONTHS = 120;
 
     /** Keys that already have their own fixed column in Export Employee Payroll. */
-    public const EMPLOYEE_FIXED_CUSTOM = ['telephone_allowance', 'gpf'];
+    public const EMPLOYEE_FIXED_CUSTOM = ['gpf'];
 
     /** @return list<array{ym: string, year: int, month: int, label: string, periodId: string}> */
     public function periods(string $companyId): array
@@ -104,8 +104,8 @@ final class PeriodReportService
         }
         $defs = HrmsPayrollFieldDefinition::query()->where('company_id', $companyId)
             ->where(function ($q): void {
-                // Telephone Allowance and the Advance deduction are system fields that live in the custom bags.
-                $q->where('is_system', false)->orWhereIn('field_key', ['telephone_allowance', 'advance']);
+                // The Advance deduction is a system field that lives in the custom bags.
+                $q->where('is_system', false)->orWhereIn('field_key', ['advance']);
             })
             ->whereIn('field_group', ['earnings', 'deductions', 'statutory'])
             ->orderBy('display_order')->orderBy('field_label')->get();
