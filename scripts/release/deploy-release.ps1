@@ -262,7 +262,7 @@ try {
     $delete = @()
     if (Test-Path -LiteralPath $deleteFile) { foreach ($line in Get-Content -LiteralPath $deleteFile) { if ($line -match '^\s*(#|$)') { continue }; $delete += $line.Trim() } }
     foreach ($p in ($manifest.Path + $delete)) {
-        if ($p -match '(^|[\\/])\.\.([\\/]|$)' -or $p -match '^[A-Za-z]:' -or $p -match '^[\\/]' -or $p -notmatch '^(backend|frontend)[\\/]') { throw "Path outside backend\ / frontend\ in the release: $p" }
+        if ($p -match '(^|[\\/])\.\.([\\/]|$)' -or $p -match '^[A-Za-z]:' -or $p -match '^[\\/]' -or $p -notmatch '^((backend|frontend)[\\/]|database[\\/]sql[\\/][A-Za-z0-9_.-]+\.sql$)') { throw "Path outside backend\ / frontend\ / database\sql\ in the release: $p" }
     }
     $script:State.Manifest = $manifest
     $script:State.Delete = $delete
