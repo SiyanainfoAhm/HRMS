@@ -5,6 +5,7 @@ app pools "CIRT Payroll API" and "CIRT Payroll Frontend". Windows PowerShell 5.1
   .\deploy-release.ps1 -ReleaseZip D:\CIRT-RELEASE-2026-11.zip -PreflightOnly     # checks only, changes nothing
   .\deploy-release.ps1 -ReleaseZip D:\CIRT-RELEASE-2026-11.zip -BackupOnly        # preflight + full database dump + verification, then stops
   .\deploy-release.ps1 -ReleaseZip D:\CIRT-RELEASE-2026-11.zip                    # the real deploy
+  .\deploy-release.ps1 -ReleaseZip D:\CIRT-RELEASE-2026-11.zip -FoldJulySpecialPay # the real deploy, with the July Special Pay fold after the backup
 
 What it does, in this order (it stops at the first problem; before the pools are stopped nothing live has changed except one
 read-only command file that is removed again if the run is abandoned):
@@ -12,6 +13,9 @@ read-only command file that is removed again if the run is abandoned):
                  APP_KEY and a non-default AUTH_SECRET (presence only, values are never printed), pg_dump / pg_restore / pgpass present.
   2. BACKUP      changed + deleted files, frontend\.next, and a FULL pg_dump of the live database (custom format) verified with
                  pg_restore --list. Any backup failure stops the run.
+  2b. FOLD       (only with -FoldJulySpecialPay) moves the July 2026 draft's Special Pay into Special Allowance with the OLD code still running:
+                 dry run shown (employee code, old -> new), you type FOLD to apply; stored gross / earnings / deductions / net are unchanged;
+                 audit entries are written for admin@cirtindia.com. The change stays applied even if the deploy later stops before the migrations.
   3. AUDIT       php artisan payroll:retired-fields-audit (Special Pay, Std Licence Fee, Telephone Allowance): stops if anything is non-zero.
   4. MIGRATIONS  php artisan migrate --pretend is shown; you must type YES to continue.
   5. DEPLOY      stop both pools, copy files, remove DELETE.txt files, composer install --no-dev (only if composer.json is in the release),
@@ -41,17 +45,19 @@ param(
     [string]$ExpectedZipSha256,
     [switch]$PreflightOnly,
     [switch]$BackupOnly,
+    [switch]$FoldJulySpecialPay,
     [switch]$SkipNpmCi
 )
 
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version 2.0
 if ($PreflightOnly -and $BackupOnly) { throw 'Choose -PreflightOnly or -BackupOnly, not both.' }
+if ($FoldJulySpecialPay -and ($PreflightOnly -or $BackupOnly)) { throw '-FoldJulySpecialPay belongs to the real deploy: do not combine it with -PreflightOnly or -BackupOnly.' }
 
 $script:RunId = Get-Date -Format 'yyyyMMdd-HHmmss'
 $script:State = @{
     Backup = $null; Stage = $null; Index = @(); NextBacked = $false; PoolsStopped = $false; FilesCopied = $false
-    MigrateStarted = $false; ComposerRan = $false; NpmRan = $false; AuditCmdAdded = $null; DumpFile = $null
+    MigrateStarted = $false; ComposerRan = $false; NpmRan = $false; TempAdded = (New-Object System.Collections.ArrayList); FoldApplied = $false; DumpFile = $null
     Db = $null; Manifest = @(); Delete = @()
 }
 
@@ -162,6 +168,23 @@ function Backup-Database([string]$Dir) {
     return @{ Path = $dump; Hash = $hash; SizeMB = $mb }
 }
 
+# A command file of the release that must run BEFORE the new code is deployed (the old code is still live): install just that file,
+# remember it if it was not there, and take it out again if the run is abandoned or rolled back.
+function Install-TempCommand([string]$Rel) {
+    $stageFile = Join-Path $script:State.Stage (RelPath $Rel)
+    $live = Join-Path $AppRoot (RelPath $Rel)
+    if (-not (Test-Path -LiteralPath $stageFile)) { throw "The release does not contain $Rel." }
+    if (-not (Test-Path -LiteralPath $live)) { [void]$script:State.TempAdded.Add($live) }
+    $dir = Split-Path -Parent $live
+    if (-not (Test-Path -LiteralPath $dir)) { New-Item -ItemType Directory -Path $dir -Force | Out-Null }
+    Copy-Item -LiteralPath $stageFile -Destination $live -Force
+}
+
+function Remove-TempCommands {
+    foreach ($f in @($script:State.TempAdded)) { if (Test-Path -LiteralPath $f) { Remove-Item -LiteralPath $f -Force } }
+    $script:State.TempAdded.Clear()
+}
+
 # ------------------------------------------------------------------ rollback
 
 function Invoke-Rollback([string]$Reason) {
@@ -188,7 +211,7 @@ function Invoke-Rollback([string]$Reason) {
                 $removed++
             }
         }
-        if ($script:State.AuditCmdAdded -and (Test-Path -LiteralPath $script:State.AuditCmdAdded)) { Remove-Item -LiteralPath $script:State.AuditCmdAdded -Force }
+        Remove-TempCommands
         [void]$done.Add("files: $restored restored from the backup, $removed newly added file(s) removed")
     } catch { [void]$problems.Add("FILES NOT FULLY RESTORED: $($_.Exception.Message)") }
 
@@ -220,6 +243,7 @@ function Invoke-Rollback([string]$Reason) {
             $r = Run $script:PgRestore @('--no-password', '--clean', '--if-exists', '--no-owner', '--no-privileges', '--single-transaction', '--dbname', $script:State.Db, $script:State.DumpFile) $null
             if ($r.Code -ne 0) { throw "pg_restore exit code $($r.Code)" }
             [void]$done.Add("database '$($script:State.Db)' restored from the pre-deploy dump")
+            if ($script:State.FoldApplied) { [void]$done.Add('the July Special Pay fold was undone too (the dump was taken before it): run the deploy with -FoldJulySpecialPay again') }
         } catch { [void]$problems.Add("DATABASE NOT RESTORED: $($_.Exception.Message). Restore it by hand from $($script:State.DumpFile)") }
     } else {
         [void]$done.Add('database: not restored because the migrations had not started (it was never changed)')
@@ -413,19 +437,53 @@ try {
 
     $script:State.DumpFile = (Backup-Database $backup).Path
 
+    # ============================================================== 2b. JULY SPECIAL PAY FOLD (optional)
+    if ($FoldJulySpecialPay) {
+        Step '2b. July 2026 Special Pay -> Special Allowance (the old code is still running)'
+        # payroll:fold-special-pay needs nothing that the old code lacks (the user model and the draft tables). Only its file is installed now.
+        Install-TempCommand 'backend\app\Console\Commands\FoldSpecialPayIntoSpecialAllowance.php'
+        $foldArgs = @('artisan', 'payroll:fold-special-pay', '--year=2026', '--month=7', '--user=admin@cirtindia.com')   # default note: Special Pay moved to Special Allowance (field removed)
+        Say 'Dry run first (nothing is saved):' 'Gray'
+        $dry = Run $PhpExe $foldArgs $Backend
+        $dryText = $dry.Output -replace "\x1B\[[0-9;]*m", ''
+        if ($dry.Code -ne 0 -or $dryText -notmatch 'Dry run: rolled back' -or $dryText -notmatch 'Stored totals identical') {
+            Remove-TempCommands
+            throw 'The fold dry run failed, or did not confirm that the stored totals stay identical (see above). NOTHING was changed or deployed.'
+        }
+        if ($dryText -notmatch 'Moved Special Pay of (\d+) employee\(s\), total ([\d,]+)\.') { Remove-TempCommands; throw 'Could not read the dry-run summary (see above). NOTHING was changed or deployed.' }
+        $foldCount = [int]$Matches[1]
+        $foldTotal = $Matches[2]
+        if ($foldCount -eq 0) {
+            Ok 'nothing to fold (July has no Special Pay left)'
+        } else {
+            Say ("The dry run would move Special Pay of {0} employee(s), total {1}. Expected: 3 employees, 1,400 (200 + 1,000 + 200)." -f $foldCount, $foldTotal) 'Yellow'
+            if ($foldCount -ne 3 -or $foldTotal -ne '1,400') { Warn 'The dry run differs from the 3 rows / 1,400 you reported. Read the lines above before you continue.' }
+            $fold = Read-Host 'Type FOLD (capitals) to APPLY this to the live database now, anything else to stop'
+            if ($fold -cne 'FOLD') { Remove-TempCommands; Say 'Stopped by you. Nothing was changed or deployed.' 'Yellow'; return }
+            $ap = Run $PhpExe ($foldArgs + '--apply') $Backend
+            $apText = $ap.Output -replace "\x1B\[[0-9;]*m", ''
+            if ($ap.Code -ne 0 -or $apText -notmatch 'Saved; draft is now v') {
+                Remove-TempCommands
+                throw 'The fold --apply did not report success (see above). It runs in one transaction, so nothing should have changed: check with the dry run before anything else.'
+            }
+            $script:State.FoldApplied = $true
+            Ok 'fold applied (stored totals unchanged, audit entries written)'
+            $chk = Run $PhpExe $foldArgs $Backend -Quiet
+            if ($chk.Code -ne 0 -or ($chk.Output -replace "\x1B\[[0-9;]*m", '') -notmatch 'Moved Special Pay of 0 employee') {
+                Remove-TempCommands
+                throw 'After the fold, a second dry run still finds Special Pay to move. The fold stays applied; investigate before deploying.'
+            }
+            Ok 'second dry run: nothing left to fold'
+        }
+    }
+
     # ============================================================== 3. AUDIT
     Step '3. Retired fields audit (Special Pay, Std Licence Fee, Telephone Allowance)'
     # The audit command is new in this release. It only reads, and needs nothing else of the release: install just that file now.
-    $auditLive = Join-Path $AppRoot $script:AuditCmdRel
-    $auditStage = Join-Path $stage $script:AuditCmdRel
-    if (-not (Test-Path -LiteralPath $auditStage)) { throw "The release does not contain $($script:AuditCmdRel)." }
-    if (-not (Test-Path -LiteralPath $auditLive)) { $script:State.AuditCmdAdded = $auditLive }
-    $auditDir = Split-Path -Parent $auditLive
-    if (-not (Test-Path -LiteralPath $auditDir)) { New-Item -ItemType Directory -Path $auditDir -Force | Out-Null }
-    Copy-Item -LiteralPath $auditStage -Destination $auditLive -Force
+    Install-TempCommand $script:AuditCmdRel
     $a = Run $PhpExe @('artisan', 'payroll:retired-fields-audit') $Backend
     if ($a.Code -ne 0) {
-        if ($script:State.AuditCmdAdded) { Remove-Item -LiteralPath $script:State.AuditCmdAdded -Force }
+        Remove-TempCommands
         throw 'The audit lists non-zero values (see above). Move them to Special Allowance first. NOTHING was deployed.'
     }
     Ok 'audit clean'
@@ -436,7 +494,7 @@ try {
     if (Test-Path -LiteralPath $stageMig) {
         $pre = Run $PhpExe @('artisan', 'migrate', '--pretend', '--path', $stageMig, '--realpath') $Backend
         if ($pre.Code -ne 0) {
-            if ($script:State.AuditCmdAdded) { Remove-Item -LiteralPath $script:State.AuditCmdAdded -Force }
+            Remove-TempCommands
             throw 'migrate --pretend failed (see above). NOTHING was deployed.'
         }
     } else { Say '  (the release has no migration files)' }
@@ -445,8 +503,9 @@ try {
     Write-Host "  $backup" -ForegroundColor Yellow
     $answer = Read-Host 'Type YES (capitals) to continue, anything else to abort'
     if ($answer -cne 'YES') {
-        if ($script:State.AuditCmdAdded -and (Test-Path -LiteralPath $script:State.AuditCmdAdded)) { Remove-Item -LiteralPath $script:State.AuditCmdAdded -Force }
-        Say 'Aborted by you. Nothing was deployed (the read-only audit command file was removed again).' 'Yellow'
+        Remove-TempCommands
+        if ($script:State.FoldApplied) { Say 'Aborted by you. The July Special Pay fold WAS applied and stays applied (totals unchanged, audited); nothing else was deployed.' 'Yellow' }
+        else { Say 'Aborted by you. Nothing was deployed (the temporary command files were removed again).' 'Yellow' }
         return
     }
 
@@ -527,5 +586,6 @@ try {
     Write-Host ''
     Write-Host "STOPPED: $($_.Exception.Message)" -ForegroundColor Red
     if (-not $script:State.PoolsStopped -and -not $script:State.FilesCopied) { Say 'No live file was replaced and the pools were not touched.' 'Yellow' }
+    if ($script:State.FoldApplied -and -not $script:State.MigrateStarted) { Say 'NOTE: the July Special Pay fold WAS applied to the database and stays applied (stored totals unchanged, audit entries written). A re-run does not need it again.' 'Yellow' }
     exit 1
 }
