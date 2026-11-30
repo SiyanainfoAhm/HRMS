@@ -66,6 +66,7 @@ class PayrollAmendmentService
         'totalDeductions' => 'Total Deductions',
         'netSalary' => 'Net Pay',
         'leaveRemarks' => 'Remarks',
+        'leaveLines' => 'Leave Lines',
     ];
 
     public static function normalizeReason(mixed $reason): string
@@ -165,6 +166,7 @@ class PayrollAmendmentService
             'totalDeductions' => self::amount($row->total_deductions),
             'netSalary' => self::amount($row->net_salary),
             'leaveRemarks' => is_string($row->leave_remarks) ? $row->leave_remarks : null,
+            'leaveLines' => self::leaveLinesSummary($row->leave_lines ?? null),
             'eolReferenceMonth' => $row->eol_reference_month !== null ? (int) $row->eol_reference_month : null,
             'eolReferenceYear' => $row->eol_reference_year !== null ? (int) $row->eol_reference_year : null,
             'hplReferenceMonth' => $row->hpl_reference_month !== null ? (int) $row->hpl_reference_month : null,
@@ -374,6 +376,7 @@ class PayrollAmendmentService
         $num = [self::class, 'amount'];
 
         return [
+            ...$this->leaveLineAttributes($gm, $existing, self::leaveLineColumnsPresent()),
             'paid_days' => $payDays,
             'unpaid_days' => $unpaidDays,
             'basic_actual' => $num($gm['basicActual'] ?? $gm['basic_actual'] ?? $existing->basic_actual),
@@ -460,6 +463,81 @@ class PayrollAmendmentService
             'custom_deductions' => $this->normalizeCustomMap($gm['customDeductions'] ?? $gm['custom_deductions'] ?? $existing->custom_deductions),
             'quarter_rent_amount' => $num($ded['quarterRent'] ?? $ded['quarter_rent'] ?? $gm['quarterRent'] ?? $gm['quarter_rent'] ?? $existing->quarter_rent_amount),
         ];
+    }
+
+    /**
+     * The HPL / EOL leave lines and their adjustments, saved the same way Generate saves them (leaveLineColumns in
+     * PayrollController). Without this an amendment stored the new EOL / HPL days and the cut pay but kept the lines of
+     * the original run, so the row showed "No leave this month" while its pay already had the leave deducted.
+     * A value the request does not carry keeps what the row already holds.
+     *
+     * @param  array<string, mixed>  $gm
+     * @param  array<string, bool>  $present  which of leave_lines / hpl_adjustment / eol_adjustment exist in the table
+     * @return array<string, mixed>
+     */
+    public function leaveLineAttributes(array $gm, HrmsGovernmentMonthlyPayroll $existing, array $present): array
+    {
+        $out = [];
+        if ($present['leave_lines'] ?? false) {
+            $lines = $gm['leaveLines'] ?? $gm['leave_lines'] ?? null;
+            if (is_array($lines)) {
+                $out['leave_lines'] = json_encode(array_values($lines));
+            }
+        }
+        foreach (['hpl_adjustment' => 'hplAdjustment', 'eol_adjustment' => 'eolAdjustment'] as $column => $key) {
+            if (! ($present[$column] ?? false)) {
+                continue;
+            }
+            $value = $gm[$key] ?? $gm[$column] ?? null;
+            if (is_numeric($value)) {
+                $out[$column] = \App\Support\Money::roundMoney($value);
+            }
+        }
+
+        return $out;
+    }
+
+    /** @return array<string, bool> */
+    private static function leaveLineColumnsPresent(): array
+    {
+        static $present = null;
+        if ($present === null) {
+            $present = [];
+            foreach (['leave_lines', 'hpl_adjustment', 'eol_adjustment'] as $column) {
+                $present[$column] = \Illuminate\Support\Facades\Schema::hasColumn('cirt_monthly_payroll', $column);
+            }
+        }
+
+        return $present;
+    }
+
+    /**
+     * Leave lines as one readable audit value, e.g. "EOL 2 days (Nov 2026); HPL 1 day (Oct 2026)". Null when there are none.
+     */
+    public static function leaveLinesSummary(mixed $raw): ?string
+    {
+        if (is_string($raw)) {
+            $raw = json_decode($raw, true);
+        }
+        if (! is_array($raw)) {
+            return null;
+        }
+        $months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+        $parts = [];
+        foreach ($raw as $line) {
+            if (! is_array($line)) {
+                continue;
+            }
+            $days = (int) ($line['days'] ?? 0);
+            if ($days <= 0) {
+                continue;
+            }
+            $type = ($line['type'] ?? '') === 'EOL' ? 'EOL' : 'HPL';
+            $month = $months[((int) ($line['month'] ?? 0)) - 1] ?? '?';
+            $parts[] = sprintf('%s %d day%s (%s %d)', $type, $days, $days === 1 ? '' : 's', $month, (int) ($line['year'] ?? 0));
+        }
+
+        return $parts === [] ? null : implode('; ', $parts);
     }
 
     /**

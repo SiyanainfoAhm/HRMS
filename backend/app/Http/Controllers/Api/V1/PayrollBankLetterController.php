@@ -8,6 +8,7 @@ use App\Models\HrmsUser;
 use App\Services\PayrollBankLetterService;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\Log;
 use InvalidArgumentException;
 use Symfony\Component\HttpFoundation\BinaryFileResponse;
 
@@ -53,12 +54,40 @@ class PayrollBankLetterController extends Controller
                 $normalized['total'],
             );
         } catch (InvalidArgumentException $e) {
+            Log::warning('Bank letter refused', $this->logContext($user, $data, $e));
+
             return response()->json([
                 'error' => $e->getMessage(),
                 'message' => $e->getMessage(),
                 'errors' => ['employees' => [$e->getMessage()]],
             ], 422);
+        } catch (\Throwable $e) {
+            // Template unreadable, Word library failure, storage/app/tmp not writable, ...: log the cause, tell the user.
+            Log::error('Bank letter generation failed', $this->logContext($user, $data, $e) + [
+                'exception' => get_class($e),
+                'file' => $e->getFile().':'.$e->getLine(),
+                'template' => $this->service->templatePath(),
+            ]);
+
+            return response()->json([
+                'error' => 'Bank letter could not be generated: '.$e->getMessage(),
+                'message' => 'Bank letter could not be generated: '.$e->getMessage(),
+            ], 500);
         }
+    }
+
+    /** @param array<string, mixed> $data */
+    private function logContext(HrmsUser $user, array $data, \Throwable $e): array
+    {
+        return [
+            'user_id' => (string) $user->id,
+            'company_id' => (string) $user->company_id,
+            'year' => $data['year'] ?? null,
+            'month' => $data['month'] ?? null,
+            'source' => $data['source'] ?? null,
+            'employees' => is_array($data['employees'] ?? null) ? count($data['employees']) : 0,
+            'reason' => $e->getMessage(),
+        ];
     }
 
     private function assertAdmin(HrmsUser $user): ?JsonResponse
