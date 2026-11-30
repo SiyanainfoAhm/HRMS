@@ -271,10 +271,13 @@ assertEq(
   baseRow().grossPay + 500,
   "detailed arrear included once",
 );
+// CPF Arr = ROUND(12% x (DA + TR)) for a CPF member; typing it is ignored.
 const withCpf = applyGovernmentSheetMonetaryEdit(detailedArrear2, "cpfArrear", 50);
+assertEq(withCpf, detailedArrear2, "CPF Arr is read-only");
 assertEq(withCpf.grossArrear, 500, "gross arrears = DA + TR");
-assertEq(withCpf.netArrear, 450, "net arrears = gross - CPF arr");
-assertEq(withCpf.netPay, baseRow().netPay + 450, "net pay moves by gross arrears - CPF arr");
+assertEq(withCpf.cpfArrear, 60, "CPF Arr = 12% of gross arrears");
+assertEq(withCpf.netArrear, 440, "net arrears = gross - CPF arr");
+assertEq(withCpf.netPay, baseRow().netPay + 440, "net pay moves by gross arrears - CPF arr");
 
 // Side-panel payment fields are named earnings and must update the actual
 // monthly Net Pay, not merely a transient take-home display.

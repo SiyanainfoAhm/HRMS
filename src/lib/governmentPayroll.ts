@@ -1,4 +1,4 @@
-import { percentOf, percentOfCeil, proportion, roundMoney, sumMoney } from "./money";
+import { percentOf, proportion, roundMoney, sumMoney } from "./money";
 import {
   calculateCpfFromBasis,
   DEFAULT_CPF_BASIS_KEYS,
@@ -150,11 +150,6 @@ export type GovernmentMonthlyInput = {
   eolDays?: number;
   /** Leave lines (type, month/year, days). When present they replace hplDays/eolDays + the reference months. */
   leaveLines?: LeaveLine[];
-  /**
-   * TR arrears that are added to the row AFTER this calculation (the Run Payroll arrear path). CPF counts them
-   * (CIRT rule), so they are passed in here; when they are already in the optional earnings the larger of the two is used.
-   */
-  transportArrearForCpf?: number;
   eolReferenceMonth?: number;
   eolReferenceYear?: number;
   hplReferenceMonth?: number;
@@ -213,6 +208,9 @@ export type GovernmentMonthlyInput = {
  * common state government payslip practice (e.g. 12% of gross earnings column).
  */
 export const GOVERNMENT_DEFAULT_CPF_RATE_ON_TOTAL_EARNINGS = 0.12;
+
+/** Arrear lines never in the regular CPF basis: their CPF is the CPF Arr line (mirror: PayrollDraftService::rederiveCpfFromPaidLines). */
+const CPF_ARREAR_BASIS_KEYS: ReadonlySet<string> = new Set(["da_arrears", "transport_arrears", "gross_arrears", "net_arrears"]);
 
 /** LWP adjustment on basic, DA, HRA, medical only. */
 export function paidAfterUnpaidDays(actual: number, daysInMonth: number, unpaidDays: number): number {
@@ -491,17 +489,15 @@ export function computeGovernmentMonthlyPayroll(input: GovernmentMonthlyInput): 
     // Explicit fixed amount — including intentional ₹0.
     cpfAmount = Number.isFinite(cpfFixed) ? cpfFixed : 0;
   } else {
+    // CPF on DA and TR arrears is the CPF Arr line (12% of DA + TR arrears, cpfOnArrears), so arrears are never part of the
+    // regular CPF basis, whatever the configured keys say (they would be charged twice). Until Nov 2026 TR arrears were added
+    // here (rounded up, FoxPro October) while CPF Arr covered DA only; the DA arrears statement charges both in CPF Arr.
     const basisSum = cpfBasis.reduce((s, k) => {
+      if (CPF_ARREAR_BASIS_KEYS.has(k)) return s;
       if (customEarnings[k] != null) return s + (Number(customEarnings[k]) || 0);
       return s + (basisAmounts[k] ?? 0);
     }, 0);
-    // CIRT rule (confirmed against FoxPro): whenever TR arrears are paid in the month, CPF = % of (basis + TR arrears), rounded UP
-    // to the next rupee. Without TR arrears the configured basis and normal rounding apply, as before.
-    const trArrearsForCpf = Math.max(traF, roundMoney(Number(input.transportArrearForCpf) || 0));
-    cpfAmount =
-      basisSum > 0 && trArrearsForCpf > 0
-        ? percentOfCeil(basisSum + (cpfBasis.includes("transport_arrears") ? trArrearsForCpf - traF : trArrearsForCpf), cpfPct)
-        : calculateCpfFromBasis(0, basisSum, cpfPct, totalEarnings, cpfMode, cpfFixed);
+    cpfAmount = calculateCpfFromBasis(0, basisSum, cpfPct, totalEarnings, cpfMode, cpfFixed);
   }
 
   const unitRate = Math.max(0, Number(input.electricityUnitRate) || 0);

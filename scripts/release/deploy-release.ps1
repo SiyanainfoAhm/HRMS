@@ -17,6 +17,7 @@ read-only command file that is removed again if the run is abandoned):
                  dry run shown (employee code, old -> new), you type FOLD to apply; stored gross / earnings / deductions / net are unchanged;
                  audit entries are written for admin@cirtindia.com. The change stays applied even if the deploy later stops before the migrations.
   3. AUDIT       php artisan payroll:retired-fields-audit (Special Pay, Std Licence Fee, Telephone Allowance): stops if anything is non-zero.
+                 Skipped when neither the release nor the live server has the command.
   4. MIGRATIONS  php artisan migrate --pretend is shown; you must type YES to continue.
   5. DEPLOY      stop both pools, copy files, remove DELETE.txt files, composer install --no-dev (only if composer.json is in the release),
                  npm ci (only if package.json is in the release), php -l on every changed PHP file, php artisan migrate --force,
@@ -479,14 +480,21 @@ try {
 
     # ============================================================== 3. AUDIT
     Step '3. Retired fields audit (Special Pay, Std Licence Fee, Telephone Allowance)'
-    # The audit command is new in this release. It only reads, and needs nothing else of the release: install just that file now.
-    Install-TempCommand $script:AuditCmdRel
-    $a = Run $PhpExe @('artisan', 'payroll:retired-fields-audit') $Backend
-    if ($a.Code -ne 0) {
-        Remove-TempCommands
-        throw 'The audit lists non-zero values (see above). Move them to Special Allowance first. NOTHING was deployed.'
+    # The audit only reads. When the release carries the command, install just that file now; otherwise use the live copy if there is
+    # one; a release without it on a server without it skips this step (it belongs to the release that retired those fields).
+    $auditInRelease = Test-Path -LiteralPath (Join-Path $stage (RelPath $script:AuditCmdRel))
+    $auditOnLive = Test-Path -LiteralPath (Join-Path $AppRoot (RelPath $script:AuditCmdRel))
+    if (-not $auditInRelease -and -not $auditOnLive) {
+        Warn 'skipped: the release does not contain the audit command and the live server does not have it'
+    } else {
+        if ($auditInRelease) { Install-TempCommand $script:AuditCmdRel } else { Say '  (the release does not contain the audit command: running the live copy)' }
+        $a = Run $PhpExe @('artisan', 'payroll:retired-fields-audit') $Backend
+        if ($a.Code -ne 0) {
+            Remove-TempCommands
+            throw 'The audit lists non-zero values (see above). Move them to Special Allowance first. NOTHING was deployed.'
+        }
+        Ok 'audit clean'
     }
-    Ok 'audit clean'
 
     # ============================================================== 4. MIGRATIONS (pretend)
     Step '4. Pending migrations (pretend: nothing is run)'

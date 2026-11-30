@@ -130,7 +130,6 @@ function computeGovernmentRow(
     const dim = Math.max(1, Math.floor(Number(denom) || 30));
     const payDays = Number(r.payDays ?? dim);
     const { comp, capped, unpaidDays } = runGovernmentPayrollCompute(gr, {
-      transportArrear: arrearSnapshotFromRow(r).transportArrear,
       daysInMonth: dim,
       payDays,
       payrollConfig: payrollConfig as never,
@@ -157,6 +156,10 @@ function computeGovernmentRow(
       fieldDefs,
     );
     base.governmentMonthly = frozen;
+    // The derived arrear lines (CPF Arr depends on CPF membership) are read from the row first: keep them equal.
+    base.grossArrear = Number(frozen.grossArrear ?? withArrear.grossArrear) || 0;
+    base.cpfArrear = Number(frozen.cpfArrear ?? withArrear.cpfArrear) || 0;
+    base.netArrear = Number(frozen.netArrear ?? withArrear.netArrear) || 0;
     base.grossMonthly = gr.grossBasic;
     base.grossPay = Number(frozen.totalEarnings) || 0;
     base.deductions = Number(frozen.totalDeductions) || 0;

@@ -21,11 +21,11 @@ const gr: GovRecalcPayload = {
   grossBasic: 30000, daPercent: 50, hraPercent: 30, medicalFixed: 0, payLevel: 10, deductionDefaults: ded,
   cpfConfig: { cpfPercentage: 12, cpfBasisFieldKeys: ["gross_basic", "da"], cpfCalculationMode: "percentage", cpfFixedAmount: 0 },
 };
-// CPF counts TR arrears (CIRT rule), so every caller tells the calculation the TR arrears the row will carry.
+// CPF Arr = 12% of DA + TR arrears (144); the regular CPF never includes arrears.
 const arrear = { daArrear: 1000, transportArrear: 200, grossArrear: 1200, cpfArrear: 144, netArrear: 1056 };
-const compute = (gm: Record<string, unknown> | null, transportArrear = arrear.transportArrear) =>
+const compute = (gm: Record<string, unknown> | null) =>
   runGovernmentPayrollCompute(gr, {
-    daysInMonth: 30, payDays: 30, runYear: 2026, runMonth: 9, payrollConfig: null, governmentMonthly: gm, transportArrear,
+    daysInMonth: 30, payDays: 30, runYear: 2026, runMonth: 9, payrollConfig: null, governmentMonthly: gm,
   }).comp as unknown as Record<string, number>;
 
 const base = compute(null);
@@ -59,7 +59,9 @@ assertEq(cleared.daArrearsPaid, 0, "DA arrear line cleared");
 // A gross-only arrear (no DA/TR) no longer exists: Gross Arrears = DA + TR, so a passed-in gross is ignored.
 const grossOnly = applyAutoArrearsToGovernmentMonthly(base, { grossArrear: 500, cpfArrear: 60, netArrear: 440 });
 assertEq(grossOnly.totalEarnings, base.totalEarnings, "a gross-only arrear adds nothing");
-assertEq(grossOnly.netSalary, base.netSalary - 60, "only the CPF arrear moves net pay");
+// CPF Arr is derived from DA + TR too (12%), so a passed-in CPF Arr without DA/TR arrears is ignored as well.
+assertEq(grossOnly.cpfArrear, 0, "no DA/TR arrears: no CPF Arr");
+assertEq(grossOnly.netSalary, base.netSalary, "a gross-only arrear moves nothing");
 
 // Month arrear arithmetic: every arrear line is a whole rupee (CPF arrear 12% of gross, rounded once, no float drift).
 const m = calculateMonthDaArrear(34590, 3600, 50, 53);

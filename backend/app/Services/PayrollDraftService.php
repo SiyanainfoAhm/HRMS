@@ -579,12 +579,12 @@ class PayrollDraftService
         foreach (['deductions', 'customEarnings', 'custom_earnings', 'customDeductions', 'custom_deductions'] as $bag) {
             if (is_array($gm[$bag] ?? null)) $gm[$bag] = $this->roundNumericBag($gm[$bag]);
         }
-        // The one arrears chain: Gross Arrears = DA + TR, Net Arrears = Gross - CPF Arr (a stored value is replaced).
-        $chain = \App\Support\PayrollTotals::arrearChain(
-            $gm['daArrearsPaid'] ?? $gm['da_arrears_paid'] ?? 0,
-            $gm['transportArrearsPaid'] ?? $gm['transport_arrears_paid'] ?? 0,
-            $gm['cpfArrear'] ?? $gm['cpf_arrear'] ?? 0,
-        );
+        // The one arrears chain: Gross Arrears = DA + TR, CPF Arr = ROUND(12% x Gross) for a CPF member (else 0),
+        // Net Arrears = Gross - CPF Arr. Stored / sent values of the three derived lines are replaced.
+        $daA = $gm['daArrearsPaid'] ?? $gm['da_arrears_paid'] ?? 0;
+        $trA = $gm['transportArrearsPaid'] ?? $gm['transport_arrears_paid'] ?? 0;
+        $gm['cpfArrear'] = $gm['cpf_arrear'] = \App\Support\PayrollTotals::cpfOnArrears($daA, $trA, \App\Support\PayrollTotals::isCpfMember($gm));
+        $chain = \App\Support\PayrollTotals::arrearChain($daA, $trA, $gm['cpfArrear']);
         $gm['grossArrear'] = $gm['gross_arrear'] = $chain['grossArrear'];
         $gm['netArrear'] = $gm['net_arrear'] = $chain['netArrear'];
 
@@ -664,10 +664,29 @@ class PayrollDraftService
         $gm['netSalary'] = $gm['net_salary'] = $net;
         if (is_array($ded) && array_key_exists('quarterRent', $ded)) $gm['quarterRent'] = $gm['quarter_rent'] = $amount($ded['quarterRent']);
         $payload['governmentMonthly'] = $gm;
+        $payload = $this->syncRowArrearCopies($payload);
         $payload['grossPay'] = $earningTotal;
         $payload['deductions'] = $deductionTotal;
         $payload['netPay'] = $net;
         $payload['takeHome'] = $net;
+        return $payload;
+    }
+
+    /**
+     * The row-level copies of the derived arrear lines (read first by the Run Payroll screen) follow the monthly ones.
+     *
+     * @param array<string, mixed> $payload
+     * @return array<string, mixed>
+     */
+    private function syncRowArrearCopies(array $payload): array
+    {
+        $gm = $payload['governmentMonthly'] ?? null;
+        if (! is_array($gm)) return $payload;
+        foreach (['grossArrear' => 'gross_arrear', 'cpfArrear' => 'cpf_arrear', 'netArrear' => 'net_arrear'] as $key => $snake) {
+            $payload[$key] = \App\Support\Money::roundMoney($gm[$key] ?? 0);
+            if (array_key_exists($snake, $payload)) $payload[$snake] = $payload[$key];
+        }
+
         return $payload;
     }
 
@@ -887,27 +906,26 @@ class PayrollDraftService
         $keys = $cfg['cpfBasisFieldKeys'] ?? null;
         if (! is_array($keys) || $keys === []) return $gm;
 
+        // Arrear lines (da_arrears, transport_arrears, ...) are never in the regular CPF basis, whatever the configured keys say:
+        // CPF on DA + TR arrears is the CPF Arr line (PayrollTotals::cpfOnArrears), so counting them here would charge them twice.
+        // (Until Nov 2026 TR arrears were added here, rounded up, while CPF Arr covered DA only. Mirror: governmentPayroll.ts.)
         $lines = [
             'gross_basic' => 'basicPaid', 'da' => 'daPaid', 'hra' => 'hraPaid', 'medical' => 'medicalPaid', 'transport' => 'transportPaid',
             'extra_work_allowance' => 'extraWorkAllowancePaid', 'night_allowance' => 'nightAllowancePaid',
             'uniform_allowance' => 'uniformAllowancePaid', 'education_allowance' => 'educationAllowancePaid',
-            'da_arrears' => 'daArrearsPaid', 'transport_arrears' => 'transportArrearsPaid',
         ];
+        $arrearKeys = ['da_arrears', 'transport_arrears', 'gross_arrears', 'net_arrears'];
         $custom = is_array($gm['customEarnings'] ?? null) ? $gm['customEarnings'] : [];
         $basis = 0.0;
         foreach ($keys as $key) {
+            if (in_array($key, $arrearKeys, true)) continue;
             if (isset($custom[$key])) $basis += (float) $custom[$key];
             elseif (isset($lines[$key])) $basis += (float) ($gm[$lines[$key]] ?? 0);
         }
         if ($basis <= 0) return $gm;
 
-        // CIRT rule (confirmed against FoxPro): whenever TR arrears are paid, CPF = % of (basis + TR arrears) rounded UP to the next
-        // rupee. Without TR arrears the configured basis and normal rounding apply.
-        $trArrears = (float) ($gm['transportArrearsPaid'] ?? 0);
         $pct = (float) ($cfg['cpfPercentage'] ?? 12);
-        $cpf = $trArrears > 0
-            ? \App\Support\Money::percentOfCeil($basis + (in_array('transport_arrears', $keys, true) ? 0.0 : $trArrears), $pct)
-            : \App\Support\Money::percentOf($basis, $pct);
+        $cpf = \App\Support\Money::percentOf($basis, $pct);
         $deductions = is_array($gm['deductions'] ?? null) ? $gm['deductions'] : [];
         if (abs((float) ($deductions['cpf'] ?? 0) - $cpf) < 0.004) return $gm;
         $deductions['cpf'] = $cpf;
@@ -1049,6 +1067,7 @@ class PayrollDraftService
         ]);
         $payload['governmentMonthly'] = $gm;
         $payload['govRecalc'] = $gr;
+        $payload = $this->syncRowArrearCopies($payload);
         $payload['hasQuarter'] = $payload['quarterAssigned'] = $hasQuarter;
         $payload['quarterContextVersion'] = 1;
         $payload['quarterId'] = $hasQuarter ? ($quarterMeta['quarterId'] ?? null) : null;

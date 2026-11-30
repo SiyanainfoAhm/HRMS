@@ -37,6 +37,13 @@ import {
   v,
 } from "./payrollRunPreviewShared";
 
+/** Advance / PR Bonus / Reimb.: row-level payable earnings, edited in the Earnings row (field = row key). */
+const RUN_PAYROLL_SIDE_EARNINGS = [
+  { key: "incentive", label: "Advance" },
+  { key: "prBonus", label: "PR Bonus" },
+  { key: "reimbursement", label: "Reimb." },
+] as const;
+
 function leaveMetaFromRow(row: GovernmentRunPreviewRow) {
   const gr = row.govRecalc as {
     hplDays?: number;
@@ -499,12 +506,7 @@ function ArrearsUnpaidSection({
           onChange={(n) => onUpdate(row.employeeUserId, "transportArrear", n)}
         />
         <ArrearField label={PAYROLL_LABELS.grossArrears} value={arrears.grossArrear} readOnly derivedHint="= DA + TR" />
-        <ArrearField
-          label={PAYROLL_LABELS.cpfArrears}
-          value={arrears.cpfArrear}
-          readOnly={readOnly}
-          onChange={(n) => onUpdate(row.employeeUserId, "cpfArrear", n)}
-        />
+        <ArrearField label={PAYROLL_LABELS.cpfArrears} value={arrears.cpfArrear} readOnly derivedHint="= 12% of Gross" />
         <ArrearField label={PAYROLL_LABELS.netArrears} value={arrears.netArrear} readOnly derivedHint="= Gross - CPF Arr" />
       </div>
     </section>
@@ -684,45 +686,6 @@ function GovernmentEmployeeDetail({
                 </p>
 
               </div>
-              <div>
-                <p className="text-[10px] font-medium uppercase tracking-wide text-slate-500">Advance</p>
-                {readOnly ? (
-                  <p className="text-[13px] tabular-nums">{fmtIn(row.incentive ?? 0)}</p>
-                ) : (
-                  <MoneyInput value={row.incentive ?? 0} onChange={(n) => onUpdate(row.employeeUserId, "incentive", n)} className={inpWide} />
-                )}
-              </div>
-              <div>
-                <p className="text-[10px] font-medium uppercase tracking-wide text-slate-500">PR Bonus</p>
-                {readOnly ? (
-                  <p className="text-[13px] tabular-nums">{fmtIn(row.prBonus ?? 0)}</p>
-                ) : (
-                  <MoneyInput value={row.prBonus ?? 0} onChange={(n) => onUpdate(row.employeeUserId, "prBonus", n)} className={inpWide} />
-                )}
-              </div>
-              <div>
-                <p className="text-[10px] font-medium uppercase tracking-wide text-slate-500">EOL (Enc.)</p>
-                {readOnly ? (
-                  <p className="text-[13px] tabular-nums">{fmtIn(v(g, "encashmentPaid"))}</p>
-                ) : (
-                  <MoneyInput value={v(g, "encashmentPaid")} onChange={(n) => onUpdate(row.employeeUserId, "govEarning_encashmentPaid", n)} className={inpWide} />
-                )}
-              </div>
-              {v(g, "encashmentDaPaid") !== 0 ? (
-                // Encashment DA is no longer entered. An amount already saved on this row stays in its totals and is shown read-only.
-                <div>
-                  <p className="text-[10px] font-medium uppercase tracking-wide text-slate-500">Enc. DA (earlier entry)</p>
-                  <p className="text-[13px] tabular-nums">{fmtIn(v(g, "encashmentDaPaid"))}</p>
-                </div>
-              ) : null}
-              <div>
-                <p className="text-[10px] font-medium uppercase tracking-wide text-slate-500">Reimb.</p>
-                {readOnly ? (
-                  <p className="text-[13px] tabular-nums">{fmtIn(row.reimbursement ?? 0)}</p>
-                ) : (
-                  <MoneyInput value={row.reimbursement ?? 0} onChange={(n) => onUpdate(row.employeeUserId, "reimbursement", n)} className={inpWide} />
-                )}
-              </div>
             </div>
             <div className="mt-2 flex flex-wrap gap-1">
               {row.payslipPending ? (
@@ -760,8 +723,19 @@ function GovernmentEmployeeDetail({
                     ),
                   )}
                   {v(g, "encashmentDaPaid") !== 0 ? (
+                    // Encashment DA is no longer entered. An amount already saved on this row stays in its totals and is shown read-only.
                     <FieldChip label="Enc. DA (earlier entry)" readOnly value={v(g, "encashmentDaPaid")} onChange={() => {}} />
                   ) : null}
+                  {RUN_PAYROLL_SIDE_EARNINGS.map(({ key, label }) => (
+                    // Payable lines kept on the row (row.incentive / prBonus / reimbursement) and inside Gross as before.
+                    <FieldChip
+                      key={key}
+                      label={label}
+                      readOnly={readOnly}
+                      value={roundMoney(Number(row[key] ?? 0) || 0)}
+                      onChange={(n) => onUpdate(row.employeeUserId, key, n)}
+                    />
+                  ))}
                   {customEarningFields
                     .filter((f) => isCustomEarningVisibleOnRow(f.fieldKey, customFieldAmount(g, row.govRecalc, f.fieldKey, "earnings")))
                     .map((f) => (

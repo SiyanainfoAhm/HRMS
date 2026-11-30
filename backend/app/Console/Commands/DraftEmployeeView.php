@@ -27,7 +27,8 @@ class DraftEmployeeView extends Command
         if (! $draft) { $this->error('No open draft for that period.'); return self::FAILURE; }
         $needle = mb_strtolower(trim((string) $this->argument('who')));
         $shown = collect($drafts->getDraft((string) $draft->company_id, $year, $month)['employees']);
-        $hit = $shown->filter(fn ($e) => mb_strtolower((string) ($e['rowPayload']['employeeCode'] ?? '')) === $needle)->values();
+        // The row's employee_code (statement code) or the payload's employeeCode (the code the row was generated with).
+        $hit = $shown->filter(fn ($e) => mb_strtolower((string) ($e['employeeCode'] ?? '')) === $needle || mb_strtolower((string) ($e['rowPayload']['employeeCode'] ?? '')) === $needle)->values();
         if ($hit->isEmpty()) {
             $hit = $shown->filter(fn ($e) => str_contains(mb_strtolower((string) ($e['rowPayload']['employeeName'] ?? '')), $needle))->values();
         }
@@ -39,9 +40,15 @@ class DraftEmployeeView extends Command
         $this->line(sprintf('Draft %04d-%02d v%d | code %s | %s', $year, $month, $draft->version, $e['rowPayload']['employeeCode'] ?? '?', trim((string) ($e['rowPayload']['employeeName'] ?? ''))));
         $this->line(sprintf('  stored : Gross %s | Total Deductions %s | Net %s', $f($stored->gross_pay ?? 0), $f($stored->total_deductions ?? 0), $f($stored->net_pay ?? 0)));
         $this->line(sprintf('  shown  : Gross %s | Total Deductions %s | Net %s', $f($e['grossPay']), $f($e['totalDeductions']), $f($e['netPay'])));
-        $this->line(sprintf('  Basic %s | DA %s | HRA %s | DA arrears %s | TR arrears %s | CPF Arr %s | Encash. %s | CPF %s | Quarter rent %s',
-            $f($gm['basicPaid'] ?? 0), $f($gm['daPaid'] ?? 0), $f($gm['hraPaid'] ?? 0), $f($gm['daArrear'] ?? $gm['da_arrear'] ?? 0), $f($gm['trArrear'] ?? $gm['tr_arrear'] ?? 0),
-            $f($gm['cpfArrear'] ?? $gm['cpf_arrear'] ?? 0), $f($gm['encashment'] ?? $gm['encashmentPaid'] ?? 0), $f($gm['deductions']['cpf'] ?? 0), $f($gm['deductions']['quarterRent'] ?? 0)));
+        $this->line(sprintf('  Basic %s | DA %s | HRA %s | DA arrears %s | TR arrears %s | Gross arrears %s | CPF Arr %s | Net arrears %s | Encash. %s | CPF %s | Quarter rent %s',
+            $f($gm['basicPaid'] ?? 0), $f($gm['daPaid'] ?? 0), $f($gm['hraPaid'] ?? 0),
+            $f($gm['daArrearsPaid'] ?? $gm['da_arrears_paid'] ?? 0), $f($gm['transportArrearsPaid'] ?? $gm['transport_arrears_paid'] ?? 0),
+            $f($gm['grossArrear'] ?? $gm['gross_arrear'] ?? 0), $f($gm['cpfArrear'] ?? $gm['cpf_arrear'] ?? 0), $f($gm['netArrear'] ?? $gm['net_arrear'] ?? 0),
+            $f($gm['encashment'] ?? $gm['encashmentPaid'] ?? 0), $f($gm['deductions']['cpf'] ?? 0), $f($gm['deductions']['quarterRent'] ?? 0)));
+        $storedPayload = (array) json_decode((string) ($stored->row_payload ?? '{}'), true);
+        $sgm = (array) ($storedPayload['governmentMonthly'] ?? []);
+        $this->line(sprintf('  stored arrears: DA %s | TR %s | Gross %s | CPF Arr %s | Net %s | CPF %s',
+            $f($sgm['daArrearsPaid'] ?? 0), $f($sgm['transportArrearsPaid'] ?? 0), $f($sgm['grossArrear'] ?? 0), $f($sgm['cpfArrear'] ?? 0), $f($sgm['netArrear'] ?? 0), $f($sgm['deductions']['cpf'] ?? 0)));
 
         return self::SUCCESS;
     }
