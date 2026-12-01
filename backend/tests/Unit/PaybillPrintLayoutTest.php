@@ -8,8 +8,8 @@ use PhpOffice\PhpSpreadsheet\Worksheet\PageSetup;
 use PHPUnit\Framework\TestCase;
 
 /**
- * Paybill export on the dot matrix fanfold paper (PrintPaper: 36 x 30 cm). "Print" sheet: uniform columns that fit the
- * 34 cm printable width at 100%, every row the same height, no wrap, a page break after every PAYBILL_EMPLOYEES_PER_PAGE
+ * Paybill export on the dot matrix fanfold paper (PrintPaper: 34.54 x 30.48 cm). "Print" sheet: uniform columns that fit the
+ * 32.54 cm printable width at 100%, every row the same height, no wrap, a page break after every PAYBILL_EMPLOYEES_PER_PAGE
  * blocks so no block is split, no repeated title row. "Paybill" sheet: PAYBILL_SUMMARY_PAGES_WIDE pages across with row 3
  * and Sr / Name repeated. Both sheets carry the custom paper size in the saved file.
  */
@@ -58,8 +58,14 @@ final class PaybillPrintLayoutTest extends TestCase
         $this->assertEqualsWithDelta(0.3937, $ps->getPageMargins()->getLeft(), 0.001);
         $this->assertEqualsWithDelta(0.315, $ps->getPageMargins()->getTop(), 0.001);
         $this->assertEquals(0, $ps->getPageMargins()->getHeader());
-        foreach (range('A', 'N') as $c) $this->assertEquals(PrintPaper::PAYBILL_PRINT_COLUMN_WIDTH, $ps->getColumnDimension($c)->getWidth(), "column {$c}");
-        $this->assertEquals(PrintPaper::PAYBILL_PRINT_LAST_COLUMN_WIDTH, $ps->getColumnDimension('O')->getWidth(), 'column O (Tot. Pay)');
+        foreach (range('A', 'O') as $c) $this->assertEquals(PrintPaper::PAYBILL_PRINT_COLUMN_WIDTH, $ps->getColumnDimension($c)->getWidth(), "column {$c}: real amounts fit width 10");
+
+        // An amount of a crore or more widens only its own column, so it never shows ####.
+        $big = $this->rows(1);
+        $big[0]['total_earnings'] = 123456789.0;
+        $bigSheet = (new PostPayrollDownloadService)->buildPaybill($big, 202611)->getSheetByName('Print');
+        $this->assertGreaterThanOrEqual(12, $bigSheet->getColumnDimension('O')->getWidth(), 'Tot. Pay 12,34,56,789 fits');
+        $this->assertEquals(PrintPaper::PAYBILL_PRINT_COLUMN_WIDTH, $bigSheet->getColumnDimension('A')->getWidth());
 
         // Fonts, merges, one line per row.
         $name = $titles[0] + 1;
@@ -72,7 +78,10 @@ final class PaybillPrintLayoutTest extends TestCase
         $this->assertEquals(10, $ps->getStyle("A{$label}")->getFont()->getSize());
         $this->assertTrue($ps->getStyle("A{$label}")->getFont()->getBold());
         $this->assertFalse($ps->getStyle("N{$label}")->getAlignment()->getWrapText(), 'no wrap');
-        $this->assertTrue($ps->getStyle("N{$label}")->getAlignment()->getShrinkToFit(), '"Custom Earnings" shrinks to its cell');
+        $this->assertSame('Custom Earnings', $ps->getCell("N{$label}")->getValue());
+        $this->assertEquals(9, $ps->getStyle("N{$label}")->getFont()->getSize(), 'a long label is one point smaller');
+        $this->assertTrue($ps->getStyle("N{$label}")->getAlignment()->getShrinkToFit(), '"Custom Earnings" stays inside its own cell');
+        $this->assertFalse($ps->getStyle("A{$label}")->getAlignment()->getShrinkToFit(), 'short labels are not shrunk');
         $this->assertEquals(11, $ps->getStyle('A'.($label + 1))->getFont()->getSize());
         $total = $titles[1] - 2;
         $this->assertStringStartsWith('Total Pay-166173', (string) $ps->getCell("A{$total}")->getValue());
@@ -103,7 +112,7 @@ final class PaybillPrintLayoutTest extends TestCase
         $zip = new \ZipArchive;
         $this->assertTrue($zip->open($path) === true);
         foreach (['xl/worksheets/sheet1.xml', 'xl/worksheets/sheet2.xml'] as $entry) {
-            $this->assertMatchesRegularExpression('/<pageSetup paperWidth="360mm" paperHeight="300mm"(?![^>]*paperSize)[^>]*\/>/', (string) $zip->getFromName($entry), $entry);
+            $this->assertMatchesRegularExpression('/<pageSetup paperWidth="345.4mm" paperHeight="304.8mm"(?![^>]*paperSize)[^>]*\/>/', (string) $zip->getFromName($entry), $entry);
         }
         $zip->close();
         @unlink($path);

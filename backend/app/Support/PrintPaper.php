@@ -9,9 +9,10 @@ namespace App\Support;
  */
 final class PrintPaper
 {
-    // ---- Paybill: 36 cm wide x 30 cm long (perforation to perforation); tractor holes take ~1 cm each side.
-    public const PAYBILL_WIDTH_MM = 360;
-    public const PAYBILL_HEIGHT_MM = 300;
+    // ---- Paybill: 34.54 cm wide x 30.48 cm long (perforation to perforation); tractor holes take ~1 cm each side,
+    // leaving ~32.5 cm printable width.
+    public const PAYBILL_WIDTH_MM = 345.4;
+    public const PAYBILL_HEIGHT_MM = 304.8;
     public const PAYBILL_MARGIN_SIDE_CM = 1.0;
     public const PAYBILL_MARGIN_TOP_BOTTOM_CM = 0.8;
 
@@ -21,11 +22,15 @@ final class PrintPaper
     /** Paybill summary sheet (~60 columns): pages across. */
     public const PAYBILL_SUMMARY_PAGES_WIDE = 3;
 
-    /** Width of "Print" columns A..N; with column O this fits the 34 cm printable width at 100% (927.75 of 963.8 pt). */
-    public const PAYBILL_PRINT_COLUMN_WIDTH = 11;
+    /** Width of "Print" columns A..O: 15 x 10 fits the 32.54 cm printable width at 100% (844 of 922 pt). */
+    public const PAYBILL_PRINT_COLUMN_WIDTH = 10;
 
-    /** Column O carries "Tot. Pay": one character wider so an amount up to 99,99,99,999 never shows ####. */
-    public const PAYBILL_PRINT_LAST_COLUMN_WIDTH = 12;
+    /** Label font of "Print"; a label wider than its column at this size gets PAYBILL_PRINT_LONG_LABEL_PT instead. */
+    public const PAYBILL_PRINT_LABEL_PT = 10;
+    public const PAYBILL_PRINT_LONG_LABEL_PT = 9;
+
+    /** Labels longer than this many characters do not fit a width-10 column at 10 pt bold ("Quarter Rent", "Custom ..."). */
+    public const PAYBILL_PRINT_LONG_LABEL_CHARS = 10;
 
     /** Every "Print" row is this tall, so a page of blocks is exactly predictable. */
     public const PAYBILL_PRINT_ROW_HEIGHT_PT = 15;

@@ -989,9 +989,18 @@ final class PostPayrollDownloadService
      */
     private function layoutPaybillPrintSheet(Worksheet $ps, array $blocks): void
     {
-        foreach (range('A', 'O') as $col) {
-            $ps->getColumnDimension($col)->setAutoSize(false)
-                ->setWidth($col === 'O' ? PrintPaper::PAYBILL_PRINT_LAST_COLUMN_WIDTH : PrintPaper::PAYBILL_PRINT_COLUMN_WIDTH);
+        // Uniform width; a column is widened only when one of its amounts would otherwise show #### (an amount of a
+        // crore or more). Real payroll amounts fit, so every column stays at PAYBILL_PRINT_COLUMN_WIDTH.
+        $need = array_fill_keys(range('A', 'O'), (float) PrintPaper::PAYBILL_PRINT_COLUMN_WIDTH);
+        foreach ($ps->getCellCollection()->getCoordinates() as $coord) {
+            $col = preg_replace('/\d+/', '', $coord);
+            $value = isset($need[$col]) ? $ps->getCell($coord)->getValue() : null;
+            if (is_int($value) || is_float($value)) {
+                $need[$col] = max($need[$col], mb_strlen(SpreadsheetLayout::renderedText($ps, $coord)) + 1);
+            }
+        }
+        foreach ($need as $col => $width) {
+            $ps->getColumnDimension($col)->setAutoSize(false)->setWidth($width);
         }
         $font = fn (string $range, int $size, bool $bold) => $ps->getStyle($range)->getFont()->setName('Arial')->setSize($size)->setBold($bold);
         $height = PrintPaper::PAYBILL_PRINT_ROW_HEIGHT_PT;
@@ -1007,10 +1016,16 @@ final class PostPayrollDownloadService
             $ps->getStyle("A{$name}:O{$name}")->getAlignment()->setHorizontal(Alignment::HORIZONTAL_LEFT);
 
             foreach (array_keys($labelRows) as $row) {
-                $font("A{$row}:O{$row}", 10, true);
-                // One line, no wrap (wrap would grow the row): a label wider than its column ("Custom Deductions",
-                // "Custom Earnings", "Quarter Rent") is shrunk to fit its cell instead of being cut off by the next label.
-                $ps->getStyle("A{$row}:O{$row}")->getAlignment()->setWrapText(false)->setShrinkToFit(true);
+                $font("A{$row}:O{$row}", PrintPaper::PAYBILL_PRINT_LABEL_PT, true);
+                $ps->getStyle("A{$row}:O{$row}")->getAlignment()->setWrapText(false); // one line: wrap would grow the row
+                // A label wider than its column ("Quarter Rent", "Custom Earnings", "Custom Deductions") is set one point
+                // smaller and, only if still too wide, shrunk to its own cell, so the next label never cuts it off.
+                foreach (range('A', 'O') as $col) {
+                    if (mb_strlen((string) $ps->getCell($col.$row)->getValue()) > PrintPaper::PAYBILL_PRINT_LONG_LABEL_CHARS) {
+                        $font($col.$row, PrintPaper::PAYBILL_PRINT_LONG_LABEL_PT, true);
+                        $ps->getStyle($col.$row)->getAlignment()->setShrinkToFit(true);
+                    }
+                }
                 $font('A'.($row + 1).':O'.($row + 1), 11, false);
             }
 
@@ -1039,7 +1054,7 @@ final class PostPayrollDownloadService
     }
 
     /**
-     * Fanfold paper of the Paybill (PrintPaper): portrait (the 36 cm width is already the long side), tractor-hole side
+     * Fanfold paper of the Paybill (PrintPaper): portrait (the 34.54 cm width is already the long side), tractor-hole side
      * margins, no header / footer space, centred. The custom paper size itself is added when the file is saved.
      */
     private function fanfoldPaybillPage(Worksheet $ws): void
