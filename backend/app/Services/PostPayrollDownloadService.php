@@ -3,6 +3,7 @@
 namespace App\Services;
 
 use App\Support\PayrollLabels;
+use App\Support\PrintPaper;
 use App\Support\SpreadsheetLayout;
 use Illuminate\Support\Facades\DB;
 use PhpOffice\PhpSpreadsheet\Cell\Coordinate;
@@ -11,6 +12,7 @@ use PhpOffice\PhpSpreadsheet\Spreadsheet;
 use PhpOffice\PhpSpreadsheet\Style\Alignment;
 use PhpOffice\PhpSpreadsheet\Style\Fill;
 use PhpOffice\PhpSpreadsheet\Style\NumberFormat;
+use PhpOffice\PhpSpreadsheet\Worksheet\PageSetup;
 use PhpOffice\PhpSpreadsheet\Worksheet\Worksheet;
 use PhpOffice\PhpSpreadsheet\Writer\Xlsx;
 
@@ -272,6 +274,7 @@ final class PostPayrollDownloadService
     {
         $path = tempnam(sys_get_temp_dir(), 'cirt_dl_').'.xlsx';
         (new Xlsx($wb))->save($path);
+        $this->applyCustomPaper($wb, $path);
 
         return $path;
     }
@@ -933,11 +936,22 @@ final class PostPayrollDownloadService
             'wrap_columns' => [Coordinate::stringFromColumnIndex(count($headers))],
         ]);
 
+        // The Paybill sheet has ~60 columns: on the fanfold paper it prints PAYBILL_SUMMARY_PAGES_WIDE pages across with the
+        // header row and Sr / Name repeated on every page. Arial 10, no shading.
+        $ws->getStyle('A1:'.$ws->getHighestDataColumn().$ws->getHighestDataRow())->getFont()->setName('Arial')->setSize(10);
+        $ws->getStyle('A3:'.$ws->getHighestDataColumn().'3')->getFill()->setFillType(Fill::FILL_NONE);
+        $this->fanfoldPaybillPage($ws);
+        $ws->getPageSetup()->setFitToPage(true)->setFitToWidth(PrintPaper::PAYBILL_SUMMARY_PAGES_WIDE)->setFitToHeight(0)
+            ->setRowsToRepeatAtTopByStartAndEnd(3, 3)->setColumnsToRepeatAtLeft(['A', 'B']);
+
         // Optional print-style sheet: the three-line block per employee of the legacy paybill.
         $ps = $wb->createSheet()->setTitle('Print');
         $p = 1;
+        $blocks = []; // [title row, total row, label rows] of each employee block, for the print layout below
         foreach ($rows as $i => $r) {
             $m = $r['_master'];
+            $start = $p;
+            $labelRows = [];
             $ps->setCellValue("A{$p}", 'C.I.R.T., PUNE 411 026')->setCellValue("H{$p}", 'Salary for '.strtoupper(self::monthName($ym)));
             $p++;
             $ps->setCellValue("A{$p}", ($i + 1).' '.($m['name'] ?? ''))->setCellValue("H{$p}", 'Emp.Code '.($m['employee_code'] ?? '').'  CPF No.: '.($m['cpf_no'] ?? ''))->setCellValue('K'.$p, 'P_LEVEL : '.(int) ($r['pay_level'] ?? 0));
@@ -950,15 +964,140 @@ final class PostPayrollDownloadService
                         $ps->setCellValue([$c + 1, $p + 1], $cell($r, (string) $label, $keys) ?? 0);
                     }
                     $ps->getStyle("A{$p}:O{$p}")->getFont()->setBold(true);
+                    $labelRows[$p] = max(array_map(fn ($l) => mb_strlen((string) $l), $chunk));
                     $p += 2;
                 }
             }
             $ps->setCellValue("A{$p}", 'Total Pay-'.round(self::n($r, 'total_earnings')).'  Total Deduction-'.round(self::n($r, 'total_deductions'), 2).'  Net Pay - '.round(self::n($r, 'net_salary'), 2));
+            $blocks[] = [$start, $p, $labelRows];
             $p += 2;
         }
 
         SpreadsheetLayout::finish($ps, ['header_row' => 1, 'landscape' => true, 'fit_width' => true]);
+        $this->layoutPaybillPrintSheet($ps, $blocks);
 
         return $wb;
+    }
+
+    /**
+     * Print layout of the "Print" sheet for the dot matrix fanfold paper (layout only: values, labels and order are
+     * untouched). Uniform columns that fit the printable width at 100%; merged name / title / total cells so long text no
+     * longer widens columns; every row PAYBILL_PRINT_ROW_HEIGHT_PT tall, no wrap; a page break after every
+     * PAYBILL_EMPLOYEES_PER_PAGE blocks, so a page holds exactly that many whole blocks and none is split.
+     *
+     * @param  list<array{0: int, 1: int, 2: array<int, int>}>  $blocks  [title row, total row, label row => longest label]
+     */
+    private function layoutPaybillPrintSheet(Worksheet $ps, array $blocks): void
+    {
+        foreach (range('A', 'O') as $col) {
+            $ps->getColumnDimension($col)->setAutoSize(false)
+                ->setWidth($col === 'O' ? PrintPaper::PAYBILL_PRINT_LAST_COLUMN_WIDTH : PrintPaper::PAYBILL_PRINT_COLUMN_WIDTH);
+        }
+        $font = fn (string $range, int $size, bool $bold) => $ps->getStyle($range)->getFont()->setName('Arial')->setSize($size)->setBold($bold);
+        $height = PrintPaper::PAYBILL_PRINT_ROW_HEIGHT_PT;
+        $last = 0;
+
+        foreach ($blocks as $n => [$title, $total, $labelRows]) {
+            $name = $title + 1;
+            $ps->mergeCells("A{$title}:G{$title}")->mergeCells("H{$title}:O{$title}");
+            $font("A{$title}:O{$title}", 11, true);
+
+            $ps->mergeCells("A{$name}:G{$name}")->mergeCells("H{$name}:J{$name}")->mergeCells("K{$name}:O{$name}");
+            $font("A{$name}:O{$name}", 12, true);
+            $ps->getStyle("A{$name}:O{$name}")->getAlignment()->setHorizontal(Alignment::HORIZONTAL_LEFT);
+
+            foreach (array_keys($labelRows) as $row) {
+                $font("A{$row}:O{$row}", 10, true);
+                // One line, no wrap (wrap would grow the row): a label wider than its column ("Custom Deductions",
+                // "Custom Earnings", "Quarter Rent") is shrunk to fit its cell instead of being cut off by the next label.
+                $ps->getStyle("A{$row}:O{$row}")->getAlignment()->setWrapText(false)->setShrinkToFit(true);
+                $font('A'.($row + 1).':O'.($row + 1), 11, false);
+            }
+
+            $ps->mergeCells("A{$total}:O{$total}");
+            $font("A{$total}:O{$total}", 11, true);
+            $ps->getStyle("A{$total}")->getAlignment()->setHorizontal(Alignment::HORIZONTAL_LEFT);
+
+            for ($r = $title; $r <= $total + 1; $r++) {
+                $ps->getRowDimension($r)->setRowHeight($height);
+            }
+            $last = $total + 1;
+
+            if (($n + 1) % PrintPaper::PAYBILL_EMPLOYEES_PER_PAGE === 0 && $n + 1 < count($blocks)) {
+                $ps->setBreak('A'.($total + 1), Worksheet::BREAK_ROW);
+            }
+        }
+
+        // finish() treated row 1 (employee 1's title) as a header: no shading, and no repeated title row on every page.
+        if ($last > 0) {
+            $ps->getStyle("A1:O{$last}")->getFill()->setFillType(Fill::FILL_NONE);
+        }
+        $this->fanfoldPaybillPage($ps);
+        $setup = $ps->getPageSetup();
+        $setup->setRowsToRepeatAtTop([0, 0]);
+        $setup->setFitToPage(false)->setScale(100); // 100%: nothing shrinks
+    }
+
+    /**
+     * Fanfold paper of the Paybill (PrintPaper): portrait (the 36 cm width is already the long side), tractor-hole side
+     * margins, no header / footer space, centred. The custom paper size itself is added when the file is saved.
+     */
+    private function fanfoldPaybillPage(Worksheet $ws): void
+    {
+        $ws->getPageSetup()->setOrientation(PageSetup::ORIENTATION_PORTRAIT)->setHorizontalCentered(true);
+        $side = PrintPaper::cmToInches(PrintPaper::PAYBILL_MARGIN_SIDE_CM);
+        $tb = PrintPaper::cmToInches(PrintPaper::PAYBILL_MARGIN_TOP_BOTTOM_CM);
+        $ws->getPageMargins()->setLeft($side)->setRight($side)->setTop($tb)->setBottom($tb)->setHeader(0)->setFooter(0);
+        $this->customPaper($ws, PrintPaper::PAYBILL_WIDTH_MM, PrintPaper::PAYBILL_HEIGHT_MM);
+    }
+
+    /** @var \WeakMap<Worksheet, array{0: int|float, 1: int|float}>|null sheets that print on a custom paper size (mm) */
+    private ?\WeakMap $customPaper = null;
+
+    private function customPaper(Worksheet $ws, int|float $widthMm, int|float $heightMm): void
+    {
+        $this->customPaper ??= new \WeakMap;
+        $this->customPaper[$ws] = [$widthMm, $heightMm];
+    }
+
+    /**
+     * PhpSpreadsheet writes only the standard paperSize codes. A sheet with a custom paper gets Excel's paperWidth /
+     * paperHeight on its <pageSetup> (they take precedence over paperSize, which is dropped). Without ZipArchive the
+     * file is left as written (standard paper) and a warning is logged, so the download itself never fails.
+     */
+    private function applyCustomPaper(Spreadsheet $wb, string $path): void
+    {
+        $sheets = [];
+        foreach ($wb->getAllSheets() as $i => $sheet) {
+            if ($this->customPaper !== null && isset($this->customPaper[$sheet])) {
+                $sheets['xl/worksheets/sheet'.($i + 1).'.xml'] = $this->customPaper[$sheet];
+            }
+        }
+        if ($sheets === []) {
+            return;
+        }
+        if (! class_exists(\ZipArchive::class)) {
+            \Illuminate\Support\Facades\Log::warning('Export saved without its custom paper size: the PHP zip extension is not loaded.', ['sheets' => array_keys($sheets)]);
+
+            return;
+        }
+        $zip = new \ZipArchive;
+        if ($zip->open($path) !== true) {
+            throw new \RuntimeException('Cannot reopen the export to set its paper size.');
+        }
+        foreach ($sheets as $entry => [$w, $h]) {
+            $xml = $zip->getFromName($entry);
+            if ($xml === false || ! preg_match('/<pageSetup\b[^>]*\/>/', $xml)) {
+                $zip->close();
+                throw new \RuntimeException("Export sheet {$entry} has no page setup to set the paper size on.");
+            }
+            $xml = preg_replace_callback('/<pageSetup\b([^>]*)\/>/', function ($m) use ($w, $h) {
+                $attrs = preg_replace('/\s(paperSize|paperWidth|paperHeight)="[^"]*"/', '', $m[1]);
+
+                return '<pageSetup paperWidth="'.$w.'mm" paperHeight="'.$h.'mm"'.$attrs.'/>';
+            }, $xml, 1);
+            $zip->addFromString($entry, $xml);
+        }
+        $zip->close();
     }
 }

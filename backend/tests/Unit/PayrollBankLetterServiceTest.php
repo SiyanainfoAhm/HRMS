@@ -199,6 +199,43 @@ final class PayrollBankLetterServiceTest extends TestCase
         $this->assertFileDoesNotExist($path);
     }
 
+    /** Dot matrix fanfold (PrintPaper, 10 x 12 in): page, margins, repeated headings, rows kept whole, kept-together end, footer. */
+    public function test_docx_prints_on_fanfold_paper(): void
+    {
+        $rows = [];
+        for ($i = 1; $i <= 90; $i++) {
+            $rows[] = ['employee_user_id' => 'u'.$i, 'employee_code' => sprintf('%03d', $i), 'employee_name' => 'Employee '.$i, 'account_number' => '5010070204'.sprintf('%04d', $i), 'amount' => 1000.0 * $i];
+        }
+        $path = $this->service->generateToTempFile(11, 2026, $rows, array_sum(array_column($rows, 'amount')), '30/11/2026');
+        $zip = new \ZipArchive;
+        $this->assertTrue($zip->open($path) === true);
+        $doc = (string) $zip->getFromName('word/document.xml');
+        $footer = (string) $zip->getFromName('word/footerFanfold.xml');
+        $rels = (string) $zip->getFromName('word/_rels/document.xml.rels');
+        $types = (string) $zip->getFromName('[Content_Types].xml');
+        $zip->close();
+        @unlink($path);
+
+        $this->assertStringContainsString('<w:pgSz w:w="14400" w:h="17280"/>', $doc, '10 x 12 in');
+        $this->assertMatchesRegularExpression('/<w:pgMar w:top="680" w:right="567" w:bottom="680" w:left="567"/', $doc, '1.2 cm / 1 cm');
+        $this->assertSame(3, substr_count($doc, '<w:tbl>'), 'letter head | headings + employees | total + closing');
+        $this->assertSame(1, substr_count($doc, '<w:tblHeader/>'));
+        $this->assertMatchesRegularExpression('/<w:tblHeader\/><\/w:trPr>(?:(?!<\/w:tr>).)*SRNO/s', $doc, 'the column headings row repeats');
+        $this->assertSame(substr_count($doc, '<w:tr '), substr_count($doc, '<w:cantSplit/>'), 'no row splits across pages');
+        $this->assertGreaterThan(5, substr_count($doc, '<w:keepNext/>'), 'last employee, TOTAL and the signature stay together');
+        $this->assertDoesNotMatchRegularExpression('/<w:rFonts\b(?![^>]*w:ascii="Arial")[^>]*\/>/', $doc, 'Arial only');
+        $this->assertDoesNotMatchRegularExpression('/<w:sz w:val="(?!2[012]")\d+"\/>/', $doc, '10-11 pt');
+        $this->assertMatchesRegularExpression('/<w:jc w:val="right"\/>(?:(?!<\/w:p>).)*Yours Faithfully/s', $doc, 'signature right-aligned, not space-padded');
+        $this->assertStringContainsString('<w:footerReference w:type="default" r:id="rIdFanfoldFooter"/>', $doc);
+        $this->assertStringContainsString('w:instr=" PAGE "', $footer);
+        $this->assertStringContainsString('w:instr=" NUMPAGES "', $footer);
+        $this->assertStringContainsString('Target="footerFanfold.xml"', $rels);
+        $this->assertStringContainsString('/word/footerFanfold.xml', $types);
+        foreach ($rows as $r) {
+            $this->assertStringContainsString($r['account_number'], $doc);
+        }
+    }
+
     public function test_content_type_and_admin_gate_documented(): void
     {
         $controller = file_get_contents(dirname(__DIR__, 2).'/app/Http/Controllers/Api/V1/PayrollBankLetterController.php');

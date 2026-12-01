@@ -340,8 +340,179 @@ class PayrollBankLetterService
         }
 
         $processor->saveAs($tmpPath);
+        $this->applyFanfoldLayout($tmpPath);
 
         return $tmpPath;
+    }
+
+    private const FOOTER_PART = 'word/footerFanfold.xml';
+    private const FOOTER_REL_ID = 'rIdFanfoldFooter';
+
+    /**
+     * Print layout for the dot matrix fanfold paper (PrintPaper: 10 x 12 in), applied to the generated letter; the text,
+     * table and amounts are not touched. Page size and tractor-hole margins; Arial 10-11 pt, no shading; the table header
+     * row repeats on every page and no row splits; the closing text and signature stay together; "Page x of y" footer.
+     */
+    public function applyFanfoldLayout(string $docxPath): void
+    {
+        $zip = new \ZipArchive;
+        if ($zip->open($docxPath) !== true) {
+            throw new \RuntimeException('Cannot reopen the bank letter to set its page layout.');
+        }
+        $doc = $zip->getFromName('word/document.xml');
+        $styles = $zip->getFromName('word/styles.xml');
+        $rels = $zip->getFromName('word/_rels/document.xml.rels');
+        $types = $zip->getFromName('[Content_Types].xml');
+        if ($doc === false || $rels === false || $types === false || ! str_contains($doc, '<w:sectPr')) {
+            $zip->close();
+            throw new \RuntimeException('Bank letter template is missing its document parts.');
+        }
+
+        // Page: 10 x 12 in, side margins clear the tractor holes, footer inside the bottom margin.
+        $side = \App\Support\PrintPaper::cmToTwips(\App\Support\PrintPaper::BANK_LETTER_MARGIN_SIDE_CM);
+        $tb = \App\Support\PrintPaper::cmToTwips(\App\Support\PrintPaper::BANK_LETTER_MARGIN_TOP_BOTTOM_CM);
+        $w = \App\Support\PrintPaper::inchesToTwips(\App\Support\PrintPaper::BANK_LETTER_WIDTH_IN);
+        $h = \App\Support\PrintPaper::inchesToTwips(\App\Support\PrintPaper::BANK_LETTER_HEIGHT_IN);
+        $footer = (int) round($tb / 2);
+        $doc = preg_replace('/<w:pgSz\b[^>]*\/>/', '<w:pgSz w:w="'.$w.'" w:h="'.$h.'"/>', $doc);
+        $doc = preg_replace('/<w:pgMar\b[^>]*\/>/', '<w:pgMar w:top="'.$tb.'" w:right="'.$side.'" w:bottom="'.$tb.'" w:left="'.$side.'" w:header="'.$footer.'" w:footer="'.$footer.'" w:gutter="0"/>', $doc);
+        $doc = preg_replace('/<w:footerReference\b[^>]*\/>/', '', $doc);
+        $doc = preg_replace('/(<w:sectPr\b[^>]*>)/', '$1<w:footerReference w:type="default" r:id="'.self::FOOTER_REL_ID.'"/>', $doc, 1);
+
+        $doc = $this->splitLetterTable($doc);
+
+        // Arial 10-11 pt, no shading.
+        $arial = '<w:rFonts w:ascii="Arial" w:hAnsi="Arial" w:eastAsia="Arial" w:cs="Arial"/>';
+        $font = fn (string $xml) => preg_replace_callback('/<w:(sz|szCs) w:val="(\d+)"\/>/', fn ($m) => '<w:'.$m[1].' w:val="'.max(20, min(22, (int) $m[2])).'"/>',
+            preg_replace('/<w:rFonts\b[^>]*\/>/', $arial, $xml));
+        $noShade = fn (string $xml) => preg_replace('/<w:shd\b(?![^>]*w:fill="(?:auto|FFFFFF)")[^>]*\/>/i', '', $xml);
+        $doc = $noShade($font($doc));
+        if ($styles !== false) {
+            $zip->addFromString('word/styles.xml', $noShade($font($styles)));
+        }
+
+        // "Page x of y" footer.
+        $run = fn (string $inner) => '<w:r><w:rPr>'.$arial.'<w:sz w:val="20"/><w:szCs w:val="20"/></w:rPr>'.$inner.'</w:r>';
+        $field = fn (string $code) => '<w:fldSimple w:instr=" '.$code.' ">'.$run('<w:t>1</w:t>').'</w:fldSimple>';
+        $zip->addFromString(self::FOOTER_PART, '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+            .'<w:ftr xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">'
+            .'<w:p><w:pPr><w:jc w:val="center"/></w:pPr>'.$run('<w:t xml:space="preserve">Page </w:t>').$field('PAGE')
+            .$run('<w:t xml:space="preserve"> of </w:t>').$field('NUMPAGES').'</w:p></w:ftr>');
+        if (! str_contains($rels, self::FOOTER_REL_ID)) {
+            $rels = str_replace('</Relationships>', '<Relationship Id="'.self::FOOTER_REL_ID.'" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/footer" Target="'.basename(self::FOOTER_PART).'"/></Relationships>', $rels);
+        }
+        if (! str_contains($types, '/'.self::FOOTER_PART)) {
+            $types = str_replace('</Types>', '<Override PartName="/'.self::FOOTER_PART.'" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.footer+xml"/></Types>', $types);
+        }
+
+        $zip->addFromString('word/document.xml', $doc);
+        $zip->addFromString('word/_rels/document.xml.rels', $rels);
+        $zip->addFromString('[Content_Types].xml', $types);
+        $zip->close();
+    }
+
+    /**
+     * The template lays out the WHOLE letter as one table (letter head, address and opening text, then the column
+     * headings, one row per employee, TOTAL, then the closing text and signature). Word repeats heading rows only at
+     * the top of a table, so it is split into three: [letter head] [headings + employees + TOTAL] [closing + signature].
+     * Every row: never split across pages. Headings: repeat on every page. TOTAL and the closing / signature rows: kept
+     * together, so the signature never lands alone on a page. Without the "SRNO" / "TOTAL" rows the table is left whole
+     * (rows still never split).
+     */
+    private function splitLetterTable(string $doc): string
+    {
+        if (! preg_match('/<w:tbl>(.*)<\/w:tbl>/s', $doc, $t, PREG_OFFSET_CAPTURE)) {
+            return $doc;
+        }
+        $inner = $t[1][0];
+        preg_match('/<w:tblPr>.*?<\/w:tblPr>/s', $inner, $tblPr);
+        preg_match('/<w:tblGrid>.*?<\/w:tblGrid>/s', $inner, $grid);
+        preg_match_all('/<w:tr\b.*?<\/w:tr>/s', $inner, $rows);
+        $rows = array_map(fn ($row) => $this->rowProps($row, cantSplit: true), $rows[0]);
+        $text = fn (string $row) => trim(preg_replace('/\s+/', ' ', strip_tags(str_replace('<w:tab/>', ' ', $row))));
+
+        $head = null;
+        $total = null;
+        foreach ($rows as $i => $row) {
+            if ($head === null && str_starts_with(str_replace(' ', '', $text($row)), 'SRNO')) $head = $i;
+            elseif ($head !== null && preg_match('/\bTOTAL\b/', $text($row))) $total = $i; // the last TOTAL row
+        }
+        $table = fn (array $r) => '<w:tbl>'.($tblPr[0] ?? '').($grid[0] ?? '').implode('', $r).'</w:tbl>';
+        if ($head === null || $total === null || $total <= $head) {
+            return substr($doc, 0, $t[0][1]).$table($rows).substr($doc, $t[0][1] + strlen($t[0][0]));
+        }
+
+        $rows[$head] = $this->rowProps($rows[$head], cantSplit: true, header: true);
+        for ($i = $total + 1; $i < count($rows); $i++) {
+            $rows[$i] = $this->rightAlignSpacePaddedLines($rows[$i]);
+        }
+        // From the last employee row on: the last employee, TOTAL and the closing / signature move as one block.
+        for ($i = max($head + 1, $total - 1); $i < count($rows) - 1; $i++) {
+            $rows[$i] = $this->keepWithNext($rows[$i]);
+        }
+        // Word joins tables that touch: a 1 pt paragraph keeps them apart without visible space.
+        $gap = '<w:p><w:pPr><w:keepNext/><w:spacing w:before="0" w:after="0" w:line="20" w:lineRule="exact"/></w:pPr></w:p>';
+        $tables = $table(array_slice($rows, 0, $head)).$gap
+            .$table(array_slice($rows, $head, $total - $head)).$gap // headings + employees (TOTAL starts the kept block)
+            .$table(array_slice($rows, $total));
+
+        return substr($doc, 0, $t[0][1]).$tables.substr($doc, $t[0][1] + strlen($t[0][0]));
+    }
+
+    /**
+     * "Yours Faithfully" / "Head-ASD" are pushed right with 40+ typed spaces; in Arial those spaces are wider and the line
+     * wraps ("Yours" / "Faithfully"). Such a line (10+ leading spaces) loses the padding and is right-aligned instead:
+     * same words, alignment no longer depends on the font.
+     */
+    private function rightAlignSpacePaddedLines(string $row): string
+    {
+        return preg_replace_callback('/<w:p\b(?:[^>]*[^\/>])?>.*?<\/w:p>/s', function ($m) { // not a self-closing <w:p/>
+            $p = $m[0];
+            preg_match_all('/<w:t(?:\s[^>]*)?>([^<]*)<\/w:t>/', $p, $t);
+            if (! preg_match('/^ {10,}\S/', implode('', $t[1]))) {
+                return $p;
+            }
+            $trimming = true;
+            $p = preg_replace_callback('/(<w:t(?:\s[^>]*)?>)([^<]*)(<\/w:t>)/', function ($t) use (&$trimming) {
+                if (! $trimming) return $t[0];
+                $text = ltrim($t[2], ' ');
+                if ($text !== '') $trimming = false;
+
+                return $t[1].$text.$t[3];
+            }, $p);
+            $p = preg_replace('/<w:jc\b[^>]*\/>/', '', $p);
+            if (str_contains($p, '<w:pPr>')) {
+                // jc sits after spacing / ind and before the paragraph mark's rPr.
+                return str_contains($p, '<w:rPr>') && strpos($p, '<w:rPr>') < strpos($p, '</w:pPr>')
+                    ? preg_replace('/<w:rPr>/', '<w:jc w:val="right"/><w:rPr>', $p, 1)
+                    : str_replace('</w:pPr>', '<w:jc w:val="right"/></w:pPr>', $p);
+            }
+
+            return preg_replace('/^(<w:p\b[^>]*?>)/', '$1<w:pPr><w:jc w:val="right"/></w:pPr>', $p);
+        }, $row);
+    }
+
+    /** Row properties in schema order (cantSplit, trHeight, tblHeader). */
+    private function rowProps(string $row, bool $cantSplit = false, bool $header = false): string
+    {
+        return preg_replace_callback('/^<w:tr\b([^>]*)>(?:<w:trPr>(.*?)<\/w:trPr>)?/s', function ($m) use ($cantSplit, $header) {
+            $props = preg_replace('/<w:(cantSplit|tblHeader)\b[^>]*\/>/', '', $m[2] ?? '');
+
+            return '<w:tr'.$m[1].'><w:trPr>'.($cantSplit ? '<w:cantSplit/>' : '').$props.($header ? '<w:tblHeader/>' : '').'</w:trPr>';
+        }, $row, 1);
+    }
+
+    /** Every paragraph of the row keeps with the next one, so this row moves with the row below it. */
+    private function keepWithNext(string $row): string
+    {
+        $keep = '<w:keepNext/><w:keepLines/>';
+
+        return preg_replace_callback('/<w:p\b([^>]*?)(\/>|>(<w:pPr>(?:<w:pStyle\b[^>]*\/>)?)?)/', function ($m) use ($keep) {
+            if ($m[2] === '/>') return '<w:p'.$m[1].'><w:pPr>'.$keep.'</w:pPr></w:p>';
+            if (! empty($m[3])) return '<w:p'.$m[1].'>'.preg_replace('/<w:(keepNext|keepLines)\b[^>]*\/>/', '', $m[3]).$keep;
+
+            return '<w:p'.$m[1].'><w:pPr>'.$keep.'</w:pPr>';
+        }, $row);
     }
 
     private function storageAppPath(string $relative): string
