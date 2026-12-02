@@ -1056,6 +1056,8 @@ class PayrollController extends Controller
             ->where('company_id', $user->company_id)->first()?->payrollPeriod;
         if ($period) {
             app(\App\Services\PayrollRunRevisionService::class)->capture($period, (string) $user->id, 'amended', (string) $reason);
+            // A month generated with a finalise snapshot keeps it equal to the amended (approved) figures.
+            app(\App\Services\PayrollFinalisedSnapshotService::class)->refreshIfPresent($period, (string) $user->id, 'amended');
         }
 
         return response()->json([
@@ -1107,6 +1109,8 @@ class PayrollController extends Controller
             ->where('company_id', $user->company_id)->first()?->payrollPeriod;
         if ($period) {
             app(\App\Services\PayrollRunRevisionService::class)->capture($period, (string) $user->id, 'amended', (string) $reason);
+            // A month generated with a finalise snapshot keeps it equal to the amended (approved) figures.
+            app(\App\Services\PayrollFinalisedSnapshotService::class)->refreshIfPresent($period, (string) $user->id, 'amended');
         }
 
         return response()->json([
@@ -1710,6 +1714,15 @@ class PayrollController extends Controller
             $completeMissing ? 'complete_missing' : 'generated',
             $completeMissing ? 'Completed missing payslips from saved payroll snapshots.' : 'Payroll generated.',
         );
+        // Finalise snapshot: every employee's complete salary + the one-month overrides used. Only months generated
+        // from now on get one; completing missing payslips of such a month refreshes it.
+        $snapshots = app(\App\Services\PayrollFinalisedSnapshotService::class);
+        $overridesUsed = \App\Services\PayrollFinalisedSnapshotService::overridesFromRunRows($normalizedRows);
+        if ($completeMissing) {
+            $snapshots->refreshIfPresent($period, (string) $user->id, 'complete_missing', $overridesUsed);
+        } else {
+            $snapshots->capture($period, (string) $user->id, 'generated', $overridesUsed);
+        }
 
         return response()->json([
             'ok' => true,

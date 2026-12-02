@@ -12,7 +12,7 @@ use Illuminate\Support\Facades\Schema;
  */
 final class SchemaVersion
 {
-    public const REQUIRED_MIGRATION = '2026_10_30_130000_payroll_integrity_hardening';
+    public const REQUIRED_MIGRATION = '2026_12_01_100000_draft_master_sync_release1';
 
     /** Tables and columns the payroll code reads and writes directly. */
     public const REQUIRED_COLUMNS = [

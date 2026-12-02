@@ -236,6 +236,8 @@ class DeletePayrollMonth extends Command
         $done['arrearSourceLinksCleared'] = $m === [] ? 0 : DB::table('cirt_payroll_arrear_lines')->whereIn('source_monthly_payroll_id', $m)->update(['source_monthly_payroll_id' => null]);
 
         $done['runRevisions'] = $periodIds === [] ? 0 : DB::table('cirt_payroll_run_revisions')->whereIn('payroll_period_id', $periodIds)->delete();
+        $done['finalisedSnapshots'] = $periodIds === [] || ! \Illuminate\Support\Facades\Schema::hasTable('cirt_payroll_finalised_snapshots') ? 0
+            : DB::table('cirt_payroll_finalised_snapshots')->whereIn('payroll_period_id', $periodIds)->delete();
         $done['editLocks'] = DB::table('cirt_payroll_edit_locks')->where('company_id', $companyId)
             ->where(fn ($q) => $q->whereIn('payroll_period_id', $periodIds)->orWhere(fn ($q2) => $q2->where('payroll_year', $year)->where('payroll_month', $month)))->delete();
         $done['fieldValues'] = $periodIds === [] ? 0 : DB::table('cirt_payroll_field_values')->whereIn('payroll_period_id', $periodIds)->delete();

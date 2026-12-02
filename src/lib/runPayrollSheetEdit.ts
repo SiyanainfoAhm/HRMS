@@ -12,6 +12,7 @@ import type {
 import { sumCustomBagForTotal, normalizeDynamicFieldBag, type PayrollFieldDefinition } from "@/lib/payrollFieldTypes";
 import { hasOwn, parseAmountOrZero } from "@/lib/effectivePayrollValue";
 import type { GovRecalcPayload } from "@/lib/govRunPayrollCompute";
+import { DAY_DEPENDENT_MASTER_OVERRIDE_KEYS } from "@/lib/payrollDraftMasterSync";
 
 /**
  * Editable Run Payroll monthly snapshot.
@@ -494,8 +495,12 @@ export function clearDayDependentOverridesFromGovRecalc(gr: GovRecalcPayload): G
   for (const key of DAY_DEPENDENT_EARNING_KEYS) delete earnings[key];
   const deductions = { ...(gr.deductionPaidOverrides ?? {}) } as Record<string, number>;
   for (const key of DAY_DEPENDENT_DEDUCTION_KEYS) delete deductions[key];
+  // One-month overrides of the same pay-day-dependent lines go with them (a typed Basic rate stays).
+  const masterOverrides = { ...(gr.masterOverrides ?? {}) } as Record<string, number>;
+  for (const key of DAY_DEPENDENT_MASTER_OVERRIDE_KEYS) delete masterOverrides[key];
   return {
     ...gr,
+    ...(gr.masterOverrides ? { masterOverrides: Object.keys(masterOverrides).length ? masterOverrides : undefined } : {}),
     earningPaidOverrides: Object.keys(earnings).length ? (earnings as GovRecalcPayload["earningPaidOverrides"]) : undefined,
     deductionPaidOverrides: Object.keys(deductions).length ? (deductions as GovRecalcPayload["deductionPaidOverrides"]) : undefined,
     cpfManualOverride: false,

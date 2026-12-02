@@ -25,6 +25,16 @@ import { hasOwn } from "@/lib/effectivePayrollValue";
 import type { ElectricityTariffConfig } from "@/lib/electricityTariffCalculation";
 import { calculateNightAllowanceAmount } from "@/lib/nightAllowanceCalculation";
 import { freshPayrollLeaveDefaults, payrollPeriodKey } from "@/lib/payrollPeriodIsolation";
+import {
+  DRAFT_MODEL_VERSION,
+  draftBaseline,
+  ignoredOldTypedValues,
+  masterChangeForRow,
+  masterValuesFrom,
+  rebaseDraftGovRecalc,
+  type MasterChange,
+  type MasterValues,
+} from "@/lib/payrollDraftMasterSync";
 
 export type RunPayrollRowLike = Record<string, unknown> & {
   employeeUserId: string;
@@ -318,6 +328,11 @@ function resolveRunPayrollRowInner(
   }
 
   const draftEmp = !ctx.alreadyRun ? normalizeDraftEmployeeApiRow(ctx.draftStored, uid) : null;
+  if (draftEmp && r.payrollMode === "government" && r.govRecalc) {
+    // Drafts always follow the current Payroll Master: master values from `r`, run inputs and explicit
+    // one-month overrides from the draft, then the normal full calculation.
+    return computeGovernmentRow(rebaseDraftRowOnMaster(draftEmp, r, ctx), ctx.denom, ctx.runYear, ctx.runMonth, ctx.payrollConfig);
+  }
   if (draftEmp) {
     let overlaid = deserializePayrollDraftEmployee(draftEmp, r as Record<string, unknown>) as RunPayrollRowLike;
     if (
@@ -461,7 +476,125 @@ export function ensureOpenRowNightAllowanceDuty(result: RunPayrollRowLike, fresh
   return out;
 }
 
+/** Row-level values a saved draft keeps (run inputs); everything else comes from the current calculated row. */
+const DRAFT_ROW_INPUT_KEYS = [
+  "payDays", "rawPayDays", "unpaidLeaveDays", "incentive", "prBonus", "reimbursement",
+  "daArrear", "transportArrear", "arrearLineIds", "arrearLines",
+] as const;
+
+/**
+ * A saved draft row rebuilt on the current master: the fresh API row `r` (current Payroll Master, quarter,
+ * tariff) with the draft's run inputs and explicit overrides, `governmentMonthly: null` so it is recalculated.
+ */
+export function rebaseDraftRowOnMaster(
+  draftEmp: DraftEmployeeApiRow,
+  r: RunPayrollRowLike,
+  ctx: Pick<ResolveRunPayrollRowContext, "payrollConfig">,
+): RunPayrollRowLike {
+  const overlaid = deserializePayrollDraftEmployee(draftEmp, r as Record<string, unknown>) as RunPayrollRowLike;
+  const payload = keysToCamelDeep(draftEmp.rowPayload ?? draftEmp.row_payload ?? {}) as Record<string, unknown>;
+  const draftGr = ((payload.govRecalc ?? {}) as Record<string, unknown>) ?? {};
+  const savedGm = ((payload.governmentMonthly ?? {}) as Record<string, unknown>) ?? {};
+  const savedDeductions = (savedGm.deductions ?? null) as Record<string, unknown> | null;
+  let masterRecalc = r.govRecalc!;
+  let freshRow: RunPayrollRowLike = r;
+  let hasQuarter = Boolean(r.hasQuarter ?? masterRecalc.hasQuarter);
+
+  // Quarter context: the server re-reads the live quarter assignment on every draft load and save
+  // (quarterContextVersion 1). When that disagrees with this preview response (fetched earlier), the
+  // server-synced assignment wins, as before; otherwise the preview's current context is used.
+  if (Number(payload.quarterContextVersion) === 1) {
+    const syncedHas = Boolean(payload.hasQuarter ?? savedGm.hasQuarter ?? draftGr.hasQuarter);
+    const syncedId = (payload.quarterId ?? savedGm.quarterId ?? draftGr.quarterId ?? null) as string | null;
+    const freshId = (r.quarterId ?? masterRecalc.quarterId ?? null) as string | null;
+    if (syncedHas !== hasQuarter || (syncedHas && syncedId != null && freshId != null && String(syncedId) !== String(freshId))) {
+      const rent = syncedHas
+        ? Number(draftGr.quarterRent ?? savedGm.quarterRent ?? (savedDeductions?.quarterRent as number | undefined) ?? 0) || 0
+        : 0;
+      const pick = (k: string) => (syncedHas ? (payload[k] ?? savedGm[k] ?? draftGr[k] ?? null) : null);
+      hasQuarter = syncedHas;
+      masterRecalc = {
+        ...masterRecalc,
+        hasQuarter: syncedHas,
+        quarterId: pick("quarterId") as string | null,
+        quarterName: pick("quarterName") as string | null,
+        quarterType: pick("quarterType") as string | null,
+        quarterTypeId: pick("quarterTypeId") as string | null,
+        quarterRent: rent,
+        deductionDefaults: { ...masterRecalc.deductionDefaults, quarterRent: rent },
+      };
+      freshRow = {
+        ...r,
+        hasQuarter: syncedHas,
+        quarterAssigned: syncedHas,
+        quarterId: pick("quarterId"),
+        quarterName: pick("quarterName"),
+        quarterType: pick("quarterType"),
+        quarterTypeId: pick("quarterTypeId"),
+        quarterRent: rent,
+        govRecalc: masterRecalc,
+      };
+    }
+  }
+
+  // Electricity mode: the saved monthly bill owns it (same rule as before); tariff/applicability are current.
+  const savedUnits = Number(draftGr.electricityUnitsConsumed ?? savedGm.electricityUnitsConsumed ?? 0) || 0;
+  const savedElectricity = Number(savedDeductions?.electricity ?? savedGm.electricityTotal ?? 0) || 0;
+  const inferUnitBased = savedUnits > 0 && savedElectricity === 0
+    && draftGr.electricityManualOverride !== true && masterRecalc.electricityApplicable !== false;
+  const savedMode = savedDraftElectricityMode(draftEmp);
+  const electricityMode = inferUnitBased
+    ? "unit_based"
+    : savedMode ?? (draftGr.electricityMode === "unit_based" || draftGr.electricityMode === "manual_fixed"
+      ? draftGr.electricityMode
+      : undefined);
+
+  const govRecalc = rebaseDraftGovRecalc(masterRecalc, draftGr, { savedDeductions, electricityMode, hasQuarter });
+  const configuredTariff = (ctx.payrollConfig as { electricityTariff?: ElectricityTariffConfig | null } | null)?.electricityTariff;
+  govRecalc.electricityTariff = configuredTariff ?? masterRecalc.electricityTariff ?? null;
+  if (draftGr.leaveRemarks === undefined && typeof overlaid.govRecalc?.leaveRemarks === "string") {
+    govRecalc.leaveRemarks = overlaid.govRecalc.leaveRemarks;
+  }
+
+  const row: RunPayrollRowLike = { ...freshRow, governmentMonthly: null, govRecalc };
+  for (const key of DRAFT_ROW_INPUT_KEYS) {
+    const v = (overlaid as Record<string, unknown>)[key];
+    if (v !== undefined && v !== null) (row as Record<string, unknown>)[key] = v;
+  }
+  row.grossMonthly = govRecalc.grossBasic;
+  return row;
+}
+
+/** Banner entry for one saved draft row whose master values changed since the draft was saved (null otherwise). */
+export function draftMasterChangeForRow(
+  draftStored: DraftEmployeeApiRow | Record<string, unknown> | null | undefined,
+  resolved: RunPayrollRowLike,
+): MasterChange | null {
+  const draftEmp = normalizeDraftEmployeeApiRow(draftStored, String(resolved.employeeUserId ?? ""));
+  if (!draftEmp || !resolved.masterCurrent) return null;
+  return masterChangeForRow(draftBaseline(draftEmp), resolved.masterCurrent as MasterValues, resolved.governmentMonthly, {
+    employeeUserId: String(resolved.employeeUserId),
+    employeeName: resolved.employeeName ?? resolved.employeeEmail,
+    employeeCode: resolved.employeeCode,
+  }, ignoredOldTypedValues(draftEmp, resolved.governmentMonthly));
+}
+
 export function resolveRunPayrollRow(r: RunPayrollRowLike, ctx: ResolveRunPayrollRowContext): RunPayrollRowLike {
   const result = resolveRunPayrollRowInner(r, ctx);
-  return ctx.alreadyRun ? result : ensureOpenRowNightAllowanceDuty(result, r);
+  if (ctx.alreadyRun) return result;
+  const out = ensureOpenRowNightAllowanceDuty(result, r);
+  if (out.payrollMode === "government" && r.govRecalc && !out.masterCurrent) {
+    // The current master values (before any one-month override), for override hints and the draft baseline.
+    const masterGm = out.govRecalc?.masterOverrides ? computeGovernmentRow({ ...r, governmentMonthly: null }, ctx.denom, ctx.runYear, ctx.runMonth, ctx.payrollConfig).governmentMonthly : out.governmentMonthly;
+    // Quarter context as resolved for this row (a server-synced draft assignment can differ from an older preview).
+    const rentTyped = out.govRecalc?.masterOverrides?.quarterRent !== undefined && out.govRecalc?.quarterRentManualOverride === true;
+    const masterGr = { ...r.govRecalc, quarterRent: rentTyped ? r.govRecalc.quarterRent : out.govRecalc?.quarterRent ?? r.govRecalc.quarterRent };
+    return {
+      ...out,
+      // Every open-month row is on the master-following model, so its first save is stored as such.
+      govRecalc: out.govRecalc ? { ...out.govRecalc, draftModel: DRAFT_MODEL_VERSION } : out.govRecalc,
+      masterCurrent: masterValuesFrom(masterGr, masterGm, Boolean(out.hasQuarter ?? out.govRecalc?.hasQuarter ?? r.hasQuarter ?? r.govRecalc.hasQuarter)),
+    };
+  }
+  return out;
 }

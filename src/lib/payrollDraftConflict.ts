@@ -152,6 +152,8 @@ export function draftStoredMapFromEmployees(
       totalArrears: emp.totalArrears ?? emp.total_arrears ?? null,
       netPay: emp.netPay ?? emp.net_pay ?? null,
       remarks: emp.remarks ?? null,
+      // Master values the row was last saved against (change banner); null for drafts saved before it existed.
+      masterBaseline: emp.masterBaseline ?? emp.master_baseline ?? null,
       rowPayload: payload,
     });
   }

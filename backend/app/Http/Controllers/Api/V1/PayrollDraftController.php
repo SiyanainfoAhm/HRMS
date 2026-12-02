@@ -47,6 +47,9 @@ class PayrollDraftController extends Controller
             'employees.*.changedFields.*' => ['string', 'max:160'],
             'employees.*.changed_fields' => ['sometimes', 'array', 'max:100'],
             'employees.*.changed_fields.*' => ['string', 'max:160'],
+            // Master values each employee's row was calculated from at this save (change banner baseline).
+            'master_baselines' => ['sometimes', 'nullable', 'array', 'max:5000'],
+            'masterBaselines' => ['sometimes', 'nullable', 'array', 'max:5000'],
         ]);
 
         // Keep malformed or version-skewed requests on the validation path (422),
@@ -78,6 +81,7 @@ class PayrollDraftController extends Controller
             $employeeRows,
             isset($data['version']) ? (int) $data['version'] : null,
             $replaceAll,
+            is_array($data['master_baselines'] ?? $data['masterBaselines'] ?? null) ? ($data['master_baselines'] ?? $data['masterBaselines']) : [],
         );
 
         return response()->json($result);

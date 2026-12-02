@@ -88,6 +88,7 @@ import {
   type DraftEmployeeApiRow,
 } from "@/lib/deserializePayrollDraftEmployee";
 import {
+  draftMasterChangeForRow,
   isZeroStubPayrollRow,
   resolveRunPayrollRow,
   type RunPayrollRowLike,
@@ -122,6 +123,19 @@ import {
   SHEET_EARNING_KEYS,
 } from "@/lib/runPayrollSheetEdit";
 import { hasOwn } from "@/lib/effectivePayrollValue";
+import {
+  baselineFromRow,
+  CLEAR_MASTER_OVERRIDE_PREFIX,
+  clearMasterOverride,
+  MASTER_OVERRIDE_KEYS,
+  masterOverrideKeyForField,
+  setMasterOverride,
+  withoutKeys,
+  type MasterChange,
+  type MasterOverrideKey,
+  type MasterValues,
+} from "@/lib/payrollDraftMasterSync";
+import { DraftMasterChangeBanner } from "@/components/payroll/DraftMasterChangeBanner";
 import { isAdminRole } from "@/lib/roles";
 import { usePayrollEditLease } from "@/lib/usePayrollEditLease";
 import {
@@ -843,6 +857,8 @@ function PayrollPageContent() {
     employeeCount: number;
   } | null>(null);
   const [draftLoadedPeriodKey, setDraftLoadedPeriodKey] = useState("");
+  /** Employees whose Payroll Master changed since the open draft was saved (information only; values already updated). */
+  const [draftMasterChanges, setDraftMasterChanges] = useState<MasterChange[]>([]);
   const [draftLoadError, setDraftLoadError] = useState<string | null>(null);
   const [draftDirty, setDraftDirty] = useState(false);
   const draftDirtyRef = useRef(false);
@@ -1480,8 +1496,13 @@ function PayrollPageContent() {
 
           const numValue = typeof value === "number" ? value : Number(value) || 0;
 
+          // In an open month, master-owned values (Basic, DA, HRA, Medical, Transport, CPF, PT, Income Tax,
+          // Water, Quarter Rent) typed here are one-month overrides; they take the recalculation path below.
+          const draftMasterOverrideKey = !preview?.alreadyRun ? masterOverrideKeyForField(field) : null;
+          const isClearMasterOverride = !preview?.alreadyRun && field.startsWith(CLEAR_MASTER_OVERRIDE_PREFIX);
+
           // Monetary sheet edits: patch the field and totals only — never full recompute.
-          if (isGovernmentSheetMonetaryField(field)) {
+          if (isGovernmentSheetMonetaryField(field) && !draftMasterOverrideKey) {
             const fieldDefs =
               (payrollConfig?.fields as PayrollFieldDefinition[] | undefined) ?? undefined;
             return commitEdit(
@@ -1528,6 +1549,42 @@ function PayrollPageContent() {
               ) as typeof row,
             );
           };
+
+          if (isClearMasterOverride) {
+            // "Use master": drop the one-month override and recalculate from the current master value.
+            const key = field.slice(CLEAR_MASTER_OVERRIDE_PREFIX.length) as MasterOverrideKey;
+            if (!(MASTER_OVERRIDE_KEYS as readonly string[]).includes(key)) return row;
+            const grNext = clearMasterOverride(gr0, key, ((row as { masterCurrent?: MasterValues }).masterCurrent) ?? null);
+            return recompute(grNext, row.payDays, undefined, row, { clearMonetaryOverrides: false });
+          }
+
+          if (draftMasterOverrideKey === "grossBasic") {
+            // A typed Basic is this month's Basic: DA, HRA and CPF are recalculated from it (pay days / leave still apply).
+            const basic = Math.max(0, roundMoney(numValue));
+            const grNext = setMasterOverride(
+              {
+                ...gr0,
+                grossBasic: basic,
+                earningPaidOverrides: withoutKeys(gr0.earningPaidOverrides, ["basicPaid"]) as GovRecalcPayload["earningPaidOverrides"],
+              },
+              "grossBasic",
+              basic,
+            );
+            return recompute(grNext, row.payDays, undefined, row, { clearMonetaryOverrides: false });
+          }
+
+          if (draftMasterOverrideKey) {
+            // Other master-owned lines: the typed amount replaces the line for this month only; the row is
+            // recalculated so CPF follows a typed DA / HRA / Medical / Transport.
+            const fieldDefs = (payrollConfig?.fields as PayrollFieldDefinition[] | undefined) ?? undefined;
+            const edited = applyGovernmentSheetMonetaryEdit(row, field, value, { payrollFieldDefs: fieldDefs }) as typeof row;
+            if (!edited.govRecalc) return commitEdit(edited);
+            const grNext = setMasterOverride(edited.govRecalc, draftMasterOverrideKey, numValue);
+            if (field.startsWith("govEarning_")) {
+              return recompute(grNext, row.payDays, undefined, edited, { clearMonetaryOverrides: false });
+            }
+            return commitEdit({ ...edited, govRecalc: grNext });
+          }
 
           if (field === "eolReferenceMonth" || field === "eolReferenceYear") {
             const refMonth =
@@ -2695,14 +2752,26 @@ function PayrollPageContent() {
   // Prefetch full period into the canonical map so totals/save/export never depend on the current page.
   useEffect(() => {
     if (!canManage || tab !== "run") return;
+    setDraftMasterChanges([]);
     if (preview?.alreadyRun && !auditMode) return;
     const expected = Number(previewMeta.total || 0);
     if (expected <= 0 && draftPayloadByUserRef.current.size === 0) return;
     let cancelled = false;
     (async () => {
       try {
-        await collectAllRunRowsForExport();
+        const allRows = await collectAllRunRowsForExport();
         if (cancelled) return;
+        if (!preview?.alreadyRun) {
+          // Change banner over the whole period (the grid may show only one page of employees).
+          const periodKey = payrollPeriodKey(parseInt(runYear, 10), parseInt(runMonth, 10));
+          const changes: MasterChange[] = [];
+          for (const row of allRows) {
+            const stored = draftPayloadByUserRef.current.get(payrollRowCacheKey(periodKey, String(row.employeeUserId)));
+            const change = stored ? draftMasterChangeForRow(stored, row as RunPayrollRowLike) : null;
+            if (change) changes.push(change);
+          }
+          setDraftMasterChanges(changes);
+        }
       } catch {
         /* prefetch is best-effort; save/export still resolve on demand */
       }
@@ -2815,6 +2884,13 @@ function PayrollPageContent() {
           rowPayload: r,
         };
       });
+      // Every employee's current master values (and the results they give) are stored with the draft, so a
+      // later Payroll Master change can be shown when the draft is reopened.
+      const masterBaselines: Record<string, ReturnType<typeof baselineFromRow>> = {};
+      for (const r of rows) {
+        const mc = (r as { masterCurrent?: MasterValues }).masterCurrent;
+        if (mc && r.governmentMonthly) masterBaselines[String(r.employeeUserId)] = baselineFromRow(mc, r.governmentMonthly);
+      }
       // Edits typed while this request is in flight must stay marked as unsaved.
       const sentMasks = snapshotPayrollDraftMasks(changedDraftFieldsRef.current);
       const periodKeyForSave = payrollPeriodKey(runYear, runMonth);
@@ -2856,6 +2932,7 @@ function PayrollPageContent() {
               leaseToken: payrollLease.leaseToken,
               replaceAllEmployees: !draftMeta,
               employees,
+              masterBaselines,
             }),
           });
           return { status: res.status, body: await res.json() };
@@ -3901,6 +3978,12 @@ function PayrollPageContent() {
               )}
           </PayrollPreviewToolbar>
 
+          {!preview?.alreadyRun && !previewLoading && draftMasterChanges.length > 0 ? (
+            <div className="shrink-0 px-2 pt-2 sm:px-3">
+              <DraftMasterChangeBanner changes={draftMasterChanges} />
+            </div>
+          ) : null}
+
           <div className="min-h-0 flex-1 overflow-hidden p-2 sm:p-3">
               {previewLoading ? (
               <AppPageLoader variant="inline" message="Loading payroll run..." submessage="" />
@@ -3920,6 +4003,7 @@ function PayrollPageContent() {
                       customDeductionFields={runPayrollCustomDeductionFields}
                       payrollFieldDefs={payrollConfig?.fields ?? []}
                       preserveSavedFields={Boolean(preview?.alreadyRun || draftMeta)}
+                      showMasterOverrides={!preview?.alreadyRun}
                       onUpdate={updateEditableRow}
                       leaveBusy={leaveLookupBusy}
                       onLeaveShown={onLeaveShown}

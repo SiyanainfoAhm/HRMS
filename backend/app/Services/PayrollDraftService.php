@@ -103,6 +103,7 @@ class PayrollDraftService
         array $employeeRows,
         ?int $expectedVersion = null,
         bool $replaceAllEmployees = true,
+        array $masterBaselines = [],
     ): array {
         $this->assertPeriod($year, $month);
 
@@ -111,6 +112,7 @@ class PayrollDraftService
                 'period' => ['This payroll month is already finalized. Drafts cannot be saved.'],
             ]);
         }
+        $masterBaselines = $this->normalizeMasterBaselines($masterBaselines);
 
         if ($employeeRows === []) {
             throw ValidationException::withMessages([
@@ -126,6 +128,7 @@ class PayrollDraftService
             $employeeRows,
             $expectedVersion,
             $replaceAllEmployees,
+            $masterBaselines,
         ) {
             $draft = HrmsPayrollDraft::query()
                 ->where('company_id', $companyId)
@@ -307,6 +310,18 @@ class PayrollDraftService
                     ->where('payroll_draft_id', $draft->id)
                     ->whereNotIn('employee_user_id', $seenUserIds)
                     ->delete();
+            }
+
+            // The master values every employee's row was calculated from at this save (sent by the screen for all
+            // employees). Only the baseline columns are written; the row, its version and its audit are untouched.
+            if ($masterBaselines !== []) {
+                $baselineAt = now();
+                foreach ($masterBaselines as $baselineUserId => $baseline) {
+                    HrmsPayrollDraftEmployee::query()
+                        ->where('payroll_draft_id', $draft->id)
+                        ->where('employee_user_id', $baselineUserId)
+                        ->update(['master_baseline' => json_encode($baseline, JSON_THROW_ON_ERROR), 'master_baseline_at' => $baselineAt]);
+                }
             }
 
             $expectedCount = count($employeeRows);
@@ -535,6 +550,56 @@ class PayrollDraftService
         }
     }
 
+    /** One-month overrides of master values a draft can hold (mirror of payrollDraftMasterSync.ts). */
+    public const MASTER_OVERRIDE_KEYS = ['grossBasic', 'daPaid', 'hraPaid', 'medicalPaid', 'transportPaid', 'cpf', 'pt', 'incomeTax', 'water', 'quarterRent'];
+
+    public const CLEAR_MASTER_OVERRIDE_PREFIX = 'clearMasterOverride_';
+
+    /** Baseline keys stored per draft employee for the "master changed" banner. */
+    private const MASTER_BASELINE_KEYS = ['grossBasic', 'daPercent', 'hraPercent', 'medicalFixed', 'transport', 'pt', 'incomeTax', 'water', 'quarterRent', 'cpf', 'totalDeductions', 'netPay'];
+
+    /** `govEarning_basicPaid` -> grossBasic, `govDeduction_water` -> water, ...; null for any other field. */
+    public static function masterOverrideKeyForField(string $field): ?string
+    {
+        if (str_starts_with($field, 'govEarning_')) {
+            $key = substr($field, strlen('govEarning_'));
+            if ($key === 'basicPaid') return 'grossBasic';
+
+            return in_array($key, ['daPaid', 'hraPaid', 'medicalPaid', 'transportPaid'], true) ? $key : null;
+        }
+        if (str_starts_with($field, 'govDeduction_')) {
+            $key = substr($field, strlen('govDeduction_'));
+
+            return in_array($key, ['cpf', 'pt', 'incomeTax', 'water', 'quarterRent'], true) ? $key : null;
+        }
+
+        return null;
+    }
+
+    /**
+     * employeeUserId => baseline, numbers only, camelCase keys (the request proxy sends them snake_case).
+     *
+     * @param array<mixed> $raw
+     * @return array<string, array<string, float>>
+     */
+    private function normalizeMasterBaselines(array $raw): array
+    {
+        $out = [];
+        foreach ($raw as $uid => $values) {
+            if (! is_string($uid) || ! preg_match('/^[0-9a-fA-F-]{8,64}$/', $uid) || ! is_array($values)) continue;
+            $baseline = [];
+            foreach (self::MASTER_BASELINE_KEYS as $key) {
+                $snake = strtolower((string) preg_replace('/(?<!^)[A-Z]/', '_$0', $key));
+                $value = $values[$key] ?? $values[$snake] ?? null;
+                if (! is_numeric($value)) continue 2;
+                $baseline[$key] = round((float) $value, 2);
+            }
+            $out[$uid] = $baseline;
+        }
+
+        return $out;
+    }
+
     private function num(mixed $v): ?float
     {
         if ($v === null || $v === '') {
@@ -604,7 +669,7 @@ class PayrollDraftService
         // whole-rupee grid first, so the displayed lines are what is stored and the totals are their exact sum.
         $gm = $this->normalizeMoneyLines($gm);
         if (isset($payload['govRecalc']) && is_array($payload['govRecalc'])) {
-            foreach (['earningPaidOverrides', 'deductionPaidOverrides'] as $bag) {
+            foreach (['earningPaidOverrides', 'deductionPaidOverrides', 'masterOverrides'] as $bag) {
                 if (is_array($payload['govRecalc'][$bag] ?? null)) {
                     $payload['govRecalc'][$bag] = $this->roundNumericBag($payload['govRecalc'][$bag]);
                 }
@@ -1168,6 +1233,31 @@ class PayrollDraftService
         ];
         foreach (array_unique($fields) as $field) {
             if (! is_string($field) || $field === '') continue;
+            // A typed master-owned value is a one-month override (govRecalc.masterOverrides). The screen recalculates
+            // the whole row from it (a typed Basic moves DA / HRA / CPF), so the calculated monthly row travels with it.
+            $overrideKey = self::masterOverrideKeyForField($field);
+            if ($overrideKey !== null) {
+                $paths = [...$paths, "govRecalc.masterOverrides.$overrideKey", 'governmentMonthly', ...$totals];
+                if ($overrideKey === 'grossBasic') {
+                    $paths[] = 'govRecalc.grossBasic';
+                    $removePaths[] = 'govRecalc.earningPaidOverrides.basicPaid';
+                    continue;
+                }
+            }
+            if (str_starts_with($field, self::CLEAR_MASTER_OVERRIDE_PREFIX)) {
+                // "Use master": the override goes, and the row recalculated from the master value is stored.
+                $key = substr($field, strlen(self::CLEAR_MASTER_OVERRIDE_PREFIX));
+                if (! in_array($key, self::MASTER_OVERRIDE_KEYS, true)) {
+                    throw ValidationException::withMessages([
+                        'changedFields' => ["Unsupported payroll draft field: {$field}. Reload and update a supported field."],
+                    ]);
+                }
+                $line = $key === 'grossBasic' ? 'basicPaid' : $key;
+                $removePaths = [...$removePaths, "govRecalc.masterOverrides.$key", "govRecalc.earningPaidOverrides.$line", "govRecalc.deductionPaidOverrides.$line"];
+                $paths = [...$paths, 'governmentMonthly', 'govRecalc.grossBasic', 'govRecalc.cpfManualOverride',
+                    'govRecalc.quarterRentManualOverride', 'govRecalc.quarterRent', 'govRecalc.deductionDefaults', ...$totals];
+                continue;
+            }
             if (str_starts_with($field, 'govDeduction_')) {
                 $key = substr($field, strlen('govDeduction_'));
                 $paths = [...$paths, "governmentMonthly.deductions.$key", "govRecalc.deductionPaidOverrides.$key", ...$totals];
@@ -1226,10 +1316,12 @@ class PayrollDraftService
                 // documented dependent monthly recalculation; unrelated employee
                 // rows and record membership remain untouched.
                 $paths = [...$paths, $field, 'governmentMonthly', "govRecalc.$field",
-                    'govRecalc.earningPaidOverrides', 'govRecalc.deductionPaidOverrides',
+                    'govRecalc.earningPaidOverrides', 'govRecalc.deductionPaidOverrides', 'govRecalc.masterOverrides',
                     'govRecalc.cpfManualOverride', 'govRecalc.hplDeductionManualOverride', 'govRecalc.eolDeductionManualOverride',
                     'govRecalc.electricityManualOverride', 'govRecalc.quarterRentManualOverride', 'govRecalc.nightAllowanceManualOverride', ...$totals];
-                $removePaths = [...$removePaths, 'govRecalc.earningPaidOverrides', 'govRecalc.deductionPaidOverrides'];
+                // The day-dependent overrides (DA / HRA / Medical / Transport / CPF) go with the day change; the screen
+                // sends what is left (a typed Basic, PT, Income Tax, Water, Quarter Rent stay).
+                $removePaths = [...$removePaths, 'govRecalc.earningPaidOverrides', 'govRecalc.deductionPaidOverrides', 'govRecalc.masterOverrides'];
                 // The leave lines (HPL / EOL, month, days) travel with their day totals.
                 if ($field === 'leaveLines') $paths = [...$paths, 'govRecalc.hplDays', 'govRecalc.eolDays'];
                 continue;
@@ -1333,6 +1425,7 @@ class PayrollDraftService
             'netPay' => $row->net_pay,
             'remarks' => $row->remarks,
             'rowPayload' => $row->row_payload,
+            'masterBaseline' => $row->master_baseline,
             'version' => (int) $row->version,
             'updatedAt' => $row->updated_at?->toIso8601String(),
         ];

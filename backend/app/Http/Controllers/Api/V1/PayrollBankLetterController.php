@@ -16,6 +16,7 @@ class PayrollBankLetterController extends Controller
 {
     public function __construct(
         private readonly PayrollBankLetterService $service,
+        private readonly \App\Services\PayrollFinalisedSnapshotService $snapshots,
     ) {}
 
     public function store(Request $request): BinaryFileResponse|JsonResponse
@@ -41,6 +42,14 @@ class PayrollBankLetterController extends Controller
         $expectedCount = $data['employee_count'] ?? $data['employeeCount'] ?? null;
 
         try {
+            // A month generated with a finalise snapshot pays exactly the finalised net pay, whatever the browser sent.
+            // Months without a snapshot (generated before it existed, or not generated) keep today's behaviour.
+            $data['employees'] = $this->snapshots->applyFinalisedNetPay(
+                (string) $user->company_id,
+                (int) $data['year'],
+                (int) $data['month'],
+                $data['employees'],
+            );
             $normalized = $this->service->normalizeEmployees(
                 (string) $user->company_id,
                 $data['employees'],

@@ -90,7 +90,7 @@ function testResolveComputesGovernmentMonthly() {
   assert(!isZeroStubPayrollRow(resolved), "not stub after resolve");
 }
 
-function testDraftOverlayKeepsExplicitZero() {
+function testOldDraftStoredMasterAmountsAreRecalculated() {
   const base = stubApiRow("u2");
   const draftStored = {
     employeeUserId: "u2",
@@ -124,8 +124,13 @@ function testDraftOverlayKeepsExplicitZero() {
     draftDirty: false,
     draftStored,
   });
-  assertEq(Number((resolved.governmentMonthly as { totalEarnings: number }).totalEarnings), 0, "explicit 0");
-  assertEq(Number(resolved.grossPay), 0, "gross 0");
+  // Master-following drafts (Release 1): a draft saved before the change stores master-derived amounts (here
+  // all 0). They are ignored; Basic/DA/HRA/... come from the current master and the row is recalculated.
+  const fresh = resolveRunPayrollRow(stubApiRow("u2"), { denom: 30, runYear: 2026, runMonth: 7, payrollConfig: null, alreadyRun: false, draftDirty: false });
+  const gm = resolved.governmentMonthly as { totalEarnings: number; basicPaid: number };
+  assertEq(gm.basicPaid, 50000, "Basic from the current master, not the stored 0");
+  assertEq(Number(gm.totalEarnings), Number((fresh.governmentMonthly as { totalEarnings: number }).totalEarnings), "same as a fresh calculation");
+  assert(Number(resolved.grossPay) > 0, "gross recalculated");
 }
 
 function testOnlyExplicitlyEditedRowUsesDirtyCache() {
@@ -559,7 +564,7 @@ function testDraftQuarterContextOverridesStaleQuarterHraAndRent() {
 const tests = [
   testZeroStubDetection,
   testResolveComputesGovernmentMonthly,
-  testDraftOverlayKeepsExplicitZero,
+  testOldDraftStoredMasterAmountsAreRecalculated,
   testOnlyExplicitlyEditedRowUsesDirtyCache,
   testPriorPeriodCacheCannotHydrateNewMonth,
   testGeneratedRunKeepsItsSavedLeaveReferences,

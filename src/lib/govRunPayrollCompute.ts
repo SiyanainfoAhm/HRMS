@@ -74,6 +74,14 @@ export type GovRecalcPayload = {
    */
   deductionPaidOverrides?: Partial<GovernmentDeductionDefaults>;
   earningPaidOverrides?: GovernmentEarningPaidOverrides;
+  /**
+   * One-month overrides of master-owned values typed in Run Payroll (grossBasic = this month's Basic,
+   * daPaid / hraPaid / medicalPaid / transportPaid, cpf, pt, incomeTax, water, quarterRent).
+   * Never copied to another month; see payrollDraftMasterSync.ts.
+   */
+  masterOverrides?: import("./payrollDraftMasterSync").MasterOverrides;
+  /** 2 on rows built by the master-following draft code (absent on drafts saved before it). */
+  draftModel?: number;
   customEarnings?: Record<string, number>;
   customDeductions?: Record<string, number>;
   cpfConfig?: CpfCalculationConfig;
