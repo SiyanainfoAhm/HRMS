@@ -25,6 +25,28 @@ final class PostPayrollDownloadController extends Controller
         return response()->json(['months' => $months]);
     }
 
+    /**
+     * Gratuity and leave encashment of the employees whose deactivation date falls in the month (recorded when they
+     * were deactivated in Payroll Master). 404 when nobody left that month.
+     */
+    private function downloadRetirementBenefits(Request $request): BinaryFileResponse
+    {
+        $d = $request->validate([
+            'year' => ['required', 'integer', 'min:2000', 'max:2100'],
+            'month' => ['required', 'integer', 'min:1', 'max:12'],
+        ]);
+        $year = (int) $d['year'];
+        $month = (int) $d['month'];
+        $benefits = app(\App\Services\RetirementBenefitService::class);
+        $rows = $benefits->rowsForMonth((string) $request->user()->company_id, $year, $month);
+        abort_if($rows === [], 404, 'No employee was deactivated with gratuity / leave encashment in '.date('F Y', strtotime(sprintf('%04d-%02d-01', $year, $month))).'.');
+        $name = sprintf('Gratuity_Leave_Encashment_%04d%02d.xlsx', $year, $month);
+
+        return response()->download($this->service->save($benefits->buildWorkbook($rows, $year, $month)), $name, [
+            'Content-Type' => 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+        ])->deleteFileAfterSend(true);
+    }
+
     /** TDS Data for any set of generated months (employee-grouped, month-ordered, custom columns, totals). */
     private function downloadTdsMonths(Request $request): BinaryFileResponse
     {
@@ -60,7 +82,10 @@ final class PostPayrollDownloadController extends Controller
 
     public function download(Request $request, string $type): BinaryFileResponse
     {
-        abort_unless(in_array($type, ['cpf', 'division-wise', 'tds', 'paybill'], true), 404);
+        abort_unless(in_array($type, ['cpf', 'division-wise', 'tds', 'paybill', 'retirement-benefits'], true), 404);
+        if ($type === 'retirement-benefits') {
+            return $this->downloadRetirementBenefits($request);
+        }
         if ($type === 'tds' && $request->filled('months')) {
             return $this->downloadTdsMonths($request);
         }

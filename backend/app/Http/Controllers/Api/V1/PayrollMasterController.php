@@ -10,6 +10,10 @@ use App\Services\PayrollCalculationService;
 use App\Services\PayrollArrearService;
 use App\Services\PayrollMasterService;
 use App\Services\EmployeePayrollExportService;
+use App\Services\RetirementBenefitService;
+use App\Models\HrmsEmployee;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Validation\ValidationException;
 use App\Support\SpreadsheetImportSecurity;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
@@ -24,6 +28,7 @@ class PayrollMasterController extends Controller
         private readonly PayrollCalculationService $calculator,
         private readonly PayrollArrearService $arrearService,
         private readonly EmployeePayrollExportService $employeePayrollExport,
+        private readonly RetirementBenefitService $retirementBenefits,
     ) {}
 
     private function assertPayrollMasterAdmin(HrmsUser $user): ?JsonResponse
@@ -396,9 +401,87 @@ class PayrollMasterController extends Controller
             return response()->json(['error' => 'Forbidden'], 403);
         }
 
-        $master = $this->service->deactivate($master);
+        // Without a deactivation date (e.g. discarding an unsaved new master) this stays the plain status change.
+        $date = $request->input('deactivation_date', $request->input('deactivationDate'));
+        if ($date === null || $date === '') {
+            $master = $this->service->deactivate($master, (string) $request->input('status', 'inactive'));
 
-        return response()->json(['master' => $this->service->formatRow($master)]);
+            return response()->json(['master' => $this->service->formatRow($master)]);
+        }
+
+        $input = $this->retirementInput($request);
+        try {
+            $calc = $this->retirementBenefits->calculate($master, $input['date'], $input['earnedLeaveDays'], $input['overrides']);
+        } catch (ValidationException $e) {
+            return response()->json(['error' => collect($e->errors())->flatten()->first(), 'errors' => $e->errors()], 422);
+        }
+
+        DB::transaction(function () use ($master, $calc, $input, $user) {
+            $this->service->deactivate($master, $input['status']);
+            // The leaving date drives Run Payroll: the employee is paid up to this day in that month and drops out after.
+            $employeeUserId = $calc['employeeUserId'];
+            if ($employeeUserId !== '') {
+                HrmsUser::where('id', $employeeUserId)->update(['date_of_leaving' => $input['date']]);
+                HrmsEmployee::where('user_id', $employeeUserId)->update(['date_of_leaving' => $input['date']]);
+            }
+            $this->retirementBenefits->record((string) $user->company_id, $calc, $input['reason'], (string) $user->id);
+        });
+
+        return response()->json([
+            'master' => $this->service->formatRow($master->refresh()),
+            'retirementBenefit' => $calc,
+        ]);
+    }
+
+    /** Gratuity and leave encashment for a deactivation date, without saving anything (the deactivate dialog). */
+    public function retirementBenefitPreview(Request $request, string $id): JsonResponse
+    {
+        $user = $request->user();
+        if ($denied = $this->assertPayrollMasterAdmin($user)) {
+            return $denied;
+        }
+        $master = HrmsPayrollMaster::findOrFail($id);
+        if ($master->company_id !== $user->company_id) {
+            return response()->json(['error' => 'Forbidden'], 403);
+        }
+        $input = $this->retirementInput($request);
+        try {
+            return response()->json(['retirementBenefit' => $this->retirementBenefits->calculate($master, $input['date'], $input['earnedLeaveDays'], $input['overrides'])]);
+        } catch (ValidationException $e) {
+            return response()->json(['error' => collect($e->errors())->flatten()->first(), 'errors' => $e->errors()], 422);
+        }
+    }
+
+    /** @return array{date: string, earnedLeaveDays: float, reason: string, status: string, overrides: array<string, mixed>} */
+    private function retirementInput(Request $request): array
+    {
+        $d = $request->validate([
+            'deactivation_date' => ['required_without:deactivationDate', 'nullable', 'date_format:Y-m-d'],
+            'deactivationDate' => ['required_without:deactivation_date', 'nullable', 'date_format:Y-m-d'],
+            'earned_leave_days' => ['nullable', 'numeric', 'min:0', 'max:'.RetirementBenefitService::MAX_EARNED_LEAVE_DAYS],
+            'earnedLeaveDays' => ['nullable', 'numeric', 'min:0', 'max:'.RetirementBenefitService::MAX_EARNED_LEAVE_DAYS],
+            'reason' => ['nullable', 'string', 'in:'.implode(',', RetirementBenefitService::REASONS)],
+            // The Payroll Master status to set (the Edit form's Status choice); Deactivate button = inactive.
+            'status' => ['nullable', 'string', 'in:inactive,retired,deceased,resigned'],
+            // Values typed over the calculation (all optional).
+            'service_years' => ['nullable', 'integer', 'min:0', 'max:80'],
+            'service_months' => ['nullable', 'integer', 'min:0', 'max:11'],
+            'service_days' => ['nullable', 'integer', 'min:0', 'max:30'],
+            'gratuity_years' => ['nullable', 'integer', 'min:0', 'max:80'],
+            'last_basic' => ['nullable', 'numeric', 'min:0'],
+            'da_amount' => ['nullable', 'numeric', 'min:0'],
+            'gratuity_amount' => ['nullable', 'numeric', 'min:0'],
+            'leave_encashment_amount' => ['nullable', 'numeric', 'min:0'],
+        ]);
+        $status = (string) ($d['status'] ?? 'inactive');
+
+        return [
+            'date' => (string) ($d['deactivation_date'] ?? $d['deactivationDate']),
+            'earnedLeaveDays' => (float) ($d['earned_leave_days'] ?? $d['earnedLeaveDays'] ?? 0),
+            'reason' => (string) ($d['reason'] ?? RetirementBenefitService::reasonForStatus($status)),
+            'status' => $status,
+            'overrides' => array_intersect_key($d, RetirementBenefitService::EDITABLE),
+        ];
     }
 
     public function preview(Request $request): JsonResponse

@@ -1747,9 +1747,12 @@ final class PayrollArrearService
                 $payLevel = (int) ($newMaster?->pay_level ?? $historicalMaster?->pay_level ?? 1);
             }
 
+            // No transport paid that month (e.g. a director without transport): no transport arrear either.
+            $noTransportPaid = $gov->transport_paid !== null && (float) $gov->transport_paid <= 0;
+
             return [
                 'basic' => $basic,
-                'transport_base' => $this->transportBaseFromPayLevel($payLevel, $newMaster, $employeeUserId, $companyId),
+                'transport_base' => $noTransportPaid ? 0.0 : $this->transportBaseFromPayLevel($payLevel, $newMaster, $employeeUserId, $companyId),
                 'old_da_percent' => $oldDaPercent,
                 'cpf_rate' => $cpfRate,
                 'monthly_payroll_id' => $gov->id,
@@ -1768,9 +1771,12 @@ final class PayrollArrearService
         $basic = (float) ($master->gross_basic_pay ?? $master->gross_basic ?? 0);
         $oldDaPercent = $this->resolveOldDaPercentForArrearMonth(null, $basic, $master, $event);
 
+        // A master version with its transport set to 0 by hand gets no transport arrear.
+        $noTransport = $master->transport_total !== null && $master->transport_total !== '' && (float) $master->transport_total <= 0;
+
         return [
             'basic' => $basic,
-            'transport_base' => $this->transportBaseFromPayLevel($payLevel, $master, $employeeUserId, $companyId),
+            'transport_base' => $noTransport ? 0.0 : $this->transportBaseFromPayLevel($payLevel, $master, $employeeUserId, $companyId),
             'old_da_percent' => $oldDaPercent,
             'cpf_rate' => $this->resolveCpfRate($master->id, $employeeUserId, $companyId, $periodStart),
             'monthly_payroll_id' => null,

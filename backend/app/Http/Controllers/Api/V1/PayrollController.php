@@ -437,7 +437,7 @@ class PayrollController extends Controller
             HrmsPayslip::query()->where('payroll_period_id', $existingPeriod->id)->exists()
             || HrmsGovernmentMonthlyPayroll::query()->where('payroll_period_id', $existingPeriod->id)->exists()
         );
-        $employeeUserIds = $this->collectPayrollEmployeeUserIds($companyId, ! $isGeneratedPayrollPeriod);
+        $employeeUserIds = $this->collectPayrollEmployeeUserIds($companyId, ! $isGeneratedPayrollPeriod, $periodStart);
 
         $usersById = HrmsUser::whereIn('id', $employeeUserIds)->get()->keyBy('id');
         $employeesByUserId = HrmsEmployee::whereIn('user_id', $employeeUserIds)
@@ -565,6 +565,7 @@ class PayrollController extends Controller
                 'payrollMode' => $payrollMode,
                 'governmentPayLevel' => $payLevel,
                 'dateOfJoining' => $dateOfJoining,
+                'dateOfLeaving' => $dateOfLeaving,
                 'payDays' => $payCalc['payDays'],
                 'rawPayDays' => $payCalc['rawPayDays'],
                 'unpaidLeaveDays' => $payCalc['unpaidLeaveDays'],
@@ -1387,7 +1388,7 @@ class PayrollController extends Controller
 
         $generated = 0;
         $createdByEmployeeId = $this->employeeRecordIdForUser($user->id, $user->company_id);
-        $masterEmployeeIds = array_flip($this->collectPayrollEmployeeUserIds((string) $user->company_id));
+        $masterEmployeeIds = array_flip($this->collectPayrollEmployeeUserIds((string) $user->company_id, true, $periodStart));
         $monthlyPayrollIdsByEmployee = [];
         $arrearLineIdsByEmployee = [];
         $payrollConfig = $this->fieldService->getPayrollConfig((string) $user->company_id);
@@ -2723,14 +2724,29 @@ class PayrollController extends Controller
      *
      * @return list<string>
      */
-    private function collectPayrollEmployeeUserIds(string $companyId, bool $activeOnly = true): array
+    private function collectPayrollEmployeeUserIds(string $companyId, bool $activeOnly = true, ?string $periodStart = null): array
     {
         $query = HrmsPayrollMaster::query()
             ->where('company_id', $companyId)
             ->whereNull('effective_to');
 
         if ($activeOnly) {
-            $query->where('status', 'active');
+            // An employee deactivated (or retired / resigned / deceased) with a deactivation (leaving) date stays in the payroll of every month up to and
+            // including that date's month; computePayDaysForPeriod() pays them only up to that day.
+            $query->where(function ($q) use ($periodStart) {
+                $q->where('status', 'active');
+                if ($periodStart !== null) {
+                    $q->orWhere(function ($leaving) use ($periodStart) {
+                        // Any non-active status (inactive, retired, deceased, resigned) with a leaving date.
+                        $leaving->where('status', '<>', 'active')->whereExists(function ($u) use ($periodStart) {
+                            $u->select(DB::raw(1))->from('cirt_users')
+                                ->whereColumn('cirt_users.id', DB::raw('COALESCE(cirt_payroll_master.employee_user_id, cirt_payroll_master.user_id)'))
+                                ->whereNotNull('cirt_users.date_of_leaving')
+                                ->whereDate('cirt_users.date_of_leaving', '>=', $periodStart);
+                        });
+                    });
+                }
+            });
         }
 
         return $query

@@ -26,6 +26,11 @@ class ValidateHrmsSession
             } catch (ValidationException) {
                 return response()->json(['error' => 'Session expired. Please sign in again.'], 401);
             }
+            // Someone still signed in when their last working day passes is signed out on the next request.
+            // "Session expired" is what the web proxy looks for to clear the login cookies.
+            if ($ended = $this->authService->accessEndedMessage($user)) {
+                return response()->json(['error' => 'Session expired. '.$ended], 401);
+            }
         }
 
         return $next($request);

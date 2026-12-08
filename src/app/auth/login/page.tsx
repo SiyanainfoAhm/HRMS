@@ -57,7 +57,7 @@ function LoginForm() {
       });
       const data = await res.json();
       if (!res.ok) {
-        setError(data.error || "Invalid email or password. Please try again.");
+        setError(data.error || "Invalid email / employee code or password. Please try again.");
         setLoading(false);
         return;
       }
@@ -126,7 +126,7 @@ function LoginForm() {
           <motion.form variants={staggerItem} onSubmit={handleSubmit} className="card space-y-5 shadow-card" noValidate>
             <div>
               <label htmlFor="email" className="label-field">
-                Email or login ID
+                Email or employee code
               </label>
               <input
                 id="email"
@@ -139,7 +139,7 @@ function LoginForm() {
                 aria-describedby={emailError ? "email-error" : undefined}
                 disabled={loading}
                 className={`input-field ${emailError ? "!border-red-400 focus:!border-red-500 focus:!ring-red-500/30" : ""}`}
-                placeholder="admin@cirt or you@cirtpune.org"
+                placeholder="you@cirtpune.org or employee code (e.g. 065)"
               />
               {emailError && (
                 <p id="email-error" className="mt-1 text-xs text-red-600" role="alert">

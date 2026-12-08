@@ -41,6 +41,8 @@ export type RunPayrollRowLike = Record<string, unknown> & {
   payrollMode?: string;
   payDays?: number;
   rawPayDays?: number;
+  /** Deactivation (leaving) date from Payroll Master, "YYYY-MM-DD"; pay days stop on this day. */
+  dateOfLeaving?: string | null;
   grossPay?: number;
   netPay?: number;
   deductions?: number;
@@ -561,8 +563,28 @@ export function rebaseDraftRowOnMaster(
     const v = (overlaid as Record<string, unknown>)[key];
     if (v !== undefined && v !== null) (row as Record<string, unknown>)[key] = v;
   }
+  capDraftPayDaysAtLeavingDate(row, r);
   row.grossMonthly = govRecalc.grossBasic;
   return row;
+}
+
+/**
+ * An employee deactivated in Payroll Master after this month's draft was saved: the draft still holds the full
+ * month's pay days, but the server now counts days only up to the deactivation date. When the server's calendar
+ * days (rawPayDays) are fewer than the draft's, the draft's pay days are cut by the difference (leave days already
+ * typed stay deducted). Once saved, rawPayDays match, so pay days typed afterwards are kept as entered.
+ */
+export function capDraftPayDaysAtLeavingDate(row: RunPayrollRowLike, fresh: RunPayrollRowLike): void {
+  if (!fresh.dateOfLeaving) return;
+  const freshRaw = Number(fresh.rawPayDays);
+  const draftRaw = Number(row.rawPayDays ?? row.payDays);
+  if (!Number.isFinite(freshRaw) || !Number.isFinite(draftRaw) || freshRaw >= draftRaw) return;
+  const cut = draftRaw - freshRaw;
+  const pay = Math.max(0, Math.min(freshRaw, Number(row.payDays ?? draftRaw) - cut));
+  const unpaid = Number(row.unpaidLeaveDays);
+  row.rawPayDays = freshRaw;
+  row.payDays = pay;
+  if (Number.isFinite(unpaid)) row.unpaidLeaveDays = unpaid + cut;
 }
 
 /** Banner entry for one saved draft row whose master values changed since the draft was saved (null otherwise). */

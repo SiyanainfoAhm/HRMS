@@ -86,6 +86,7 @@ import {
   normalizePanInput,
 } from "@/lib/employeeValidators";
 import { DynamicPayrollFields } from "@/components/payroll/DynamicPayrollFields";
+import { DeactivateEmployeeDialog, type DeactivateEmployeeInput } from "@/components/payroll/DeactivateEmployeeDialog";
 import { CpfCalculationSettingsForm } from "@/components/payroll/CpfCalculationSettingsForm";
 import { PaginationControls } from "@/components/ui/PaginationControls";
 import { useDebouncedValue } from "@/hooks/useDebouncedValue";
@@ -903,6 +904,8 @@ export function PayrollMasterScreen({ canManage = false }: Props) {
   const [addDraftRestore, setAddDraftRestore] = useState<MasterFormState | null>(null);
 
   const [deactivateTarget, setDeactivateTarget] = useState<PayrollMasterRecord | null>(null);
+  /** Status the deactivate dialog sets: inactive (Deactivate button) or the Edit form's retired / deceased / resigned. */
+  const [deactivateStatus, setDeactivateStatus] = useState<string>("inactive");
   const [codeConflict, setCodeConflict] = useState<EmployeeCodeConflictState | null>(null);
   const [codeConflictSaving, setCodeConflictSaving] = useState(false);
   const [companyDefaultDa, setCompanyDefaultDa] = useState(DEFAULT_DA_PERCENT);
@@ -2342,15 +2345,45 @@ export function PayrollMasterScreen({ canManage = false }: Props) {
     }
   }
 
-  async function handleDeactivateConfirm() {
+  async function handleDeactivateConfirm(input: DeactivateEmployeeInput) {
     if (!deactivateTarget) return;
-    setBusy(deactivateTarget.id);
+    const targetId = deactivateTarget.id;
+    const status = deactivateStatus;
+    setBusy(targetId);
+    // A pending autosave of the open Edit form must not race the status change (it still says "active").
+    if (autosaveTimerRef.current) {
+      clearTimeout(autosaveTimerRef.current);
+      autosaveTimerRef.current = null;
+    }
     try {
-      const res = await fetch(`/api/payroll/master/${deactivateTarget.id}/deactivate`, { method: "POST" });
+      const res = await fetch(`/api/payroll/master/${targetId}/deactivate`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          deactivationDate: input.deactivationDate,
+          earnedLeaveDays: input.earnedLeaveDays,
+          reason: input.reason,
+          status,
+          // Values typed over the calculation (snake_case keys, as the API validates them).
+          ...input.overrides,
+        }),
+      });
       const data = await res.json();
-      if (!res.ok) throw new Error(data?.error || "Deactivate failed");
-      showToast("success", "Employee deactivated");
+      if (!res.ok) throw new Error(data?.error || data?.message || "Deactivate failed");
+      const rb = data?.retirementBenefit as { gratuityAmount?: number; leaveEncashmentAmount?: number } | undefined;
+      showToast(
+        "success",
+        rb
+          ? `${status === "inactive" ? "Employee deactivated" : `Status set to ${status}`}. Gratuity ₹${Number(rb.gratuityAmount ?? 0).toLocaleString("en-IN")}, leave encashment ₹${Number(rb.leaveEncashmentAmount ?? 0).toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}.`
+          : status === "inactive" ? "Employee deactivated" : `Status set to ${status}`,
+      );
       setDeactivateTarget(null);
+      // Opened from the Edit form's Status field: show the new status there too.
+      if (formOpen && editing?.id === targetId) {
+        setEditing({ ...editing, status });
+        patchForm({ status });
+        touchField("status");
+      }
       dispatchHrmsChange("payroll_master");
       await loadRows();
     } catch (e: unknown) {
@@ -2650,7 +2683,10 @@ export function PayrollMasterScreen({ canManage = false }: Props) {
             })}
             resetKey={rows.map((r) => r.id).join(",")}
             onEdit={openEdit}
-            onDeactivate={setDeactivateTarget}
+            onDeactivate={(row) => {
+              setDeactivateStatus("inactive");
+              setDeactivateTarget(row);
+            }}
           />
         )}
         <div className="border-t border-slate-100 px-4 py-3">
@@ -2958,6 +2994,18 @@ export function PayrollMasterScreen({ canManage = false }: Props) {
                       <SelectField
                         value={form.status}
                         onChange={(v) => {
+                          // A saved, active employee set to inactive / retired / deceased / resigned: ask for the
+                          // deactivation date and earned leave first (gratuity, leave encashment, last pay days).
+                          if (editing?.id && form.status === "active" && v !== "active") {
+                            setDeactivateStatus(v);
+                            setDeactivateTarget({
+                              ...editing,
+                              name: form.name || editing.name,
+                              employeeCode: form.employeeCode || editing.employeeCode,
+                              dateOfJoining: form.dateOfJoining || editing.dateOfJoining,
+                            });
+                            return;
+                          }
                           patchForm({ status: v });
                           touchField("status");
                         }}
@@ -4078,14 +4126,14 @@ export function PayrollMasterScreen({ canManage = false }: Props) {
         }}
       />
 
-      <ConfirmDialog
+      <DeactivateEmployeeDialog
         open={!!deactivateTarget}
-        title="Deactivate employee"
-        message={`Deactivate ${deactivateTarget?.name ?? "this employee"} in payroll master?`}
-        confirmText="Deactivate"
-        variant="danger"
+        masterId={deactivateTarget?.id ?? null}
+        employeeLabel={`${deactivateTarget?.employeeCode ?? ""} · ${deactivateTarget?.name ?? "this employee"}`}
+        dateOfJoining={deactivateTarget?.dateOfJoining ?? null}
+        status={deactivateStatus}
         loading={!!deactivateTarget && busy === deactivateTarget.id}
-        onConfirm={handleDeactivateConfirm}
+        onConfirm={(input) => void handleDeactivateConfirm(input)}
         onCancel={() => setDeactivateTarget(null)}
       />
     </div>

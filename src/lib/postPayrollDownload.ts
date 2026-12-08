@@ -1,10 +1,10 @@
 import { isValidYm } from "@/lib/dateInputs";
 
 /**
- * The four post-payroll Excel reports. The export itself is built by the backend (PostPayrollDownloadService);
+ * The post-payroll Excel reports. The export itself is built by the backend (PostPayrollDownloadService);
  * this module only asks for it and saves the file under the name the server sends.
  */
-export type PostPayrollReportType = "tds" | "cpf" | "division-wise" | "paybill";
+export type PostPayrollReportType = "tds" | "cpf" | "division-wise" | "paybill" | "retirement-benefits";
 
 export const POST_PAYROLL_REPORTS: ReadonlyArray<{
   type: PostPayrollReportType;
@@ -15,6 +15,11 @@ export const POST_PAYROLL_REPORTS: ReadonlyArray<{
   { type: "cpf", label: "CPF / VPF Statement", description: "CPF and VPF for the month, with totals" },
   { type: "division-wise", label: "Division-Wise Salary", description: "Employees under each division, with subtotals" },
   { type: "paybill", label: "Paybill", description: "Earnings, deductions and net pay per employee" },
+  {
+    type: "retirement-benefits",
+    label: "Gratuity & Leave Encashment",
+    description: "Employees deactivated in the month, with gratuity and leave encashment",
+  },
 ];
 
 /** "2026-09" -> { year: "2026", month: "9" } */

@@ -129,10 +129,18 @@ class CompanyController extends Controller
             'transport_allowance_high_min_level' => ['sometimes', 'nullable', 'integer', 'min:2', 'max:99'],
             'transport_allowance_mid_min_level' => ['sometimes', 'nullable', 'integer', 'min:1', 'max:98'],
             'payroll_revision_effective_from' => ['nullable', 'date'],
+            'payroll_revision_effective_to' => ['nullable', 'date', 'after_or_equal:payroll_revision_effective_from'],
             'apply_da_hra_revision' => ['nullable', 'boolean'],
         ]);
 
         $this->assertTransportLevelBands($payload, $company);
+
+        // DA for a past period only ("60% from 01-04-2026 to 30-06-2026"): the current DA and every month outside
+        // the period stay as they are.
+        $periodTo = $request->input('payroll_revision_effective_to');
+        if ($periodTo !== null && $periodTo !== '' && array_key_exists('default_da_percent', $payload)) {
+            return $this->applyPastPeriodDa($request, $company, $payload, (string) $periodTo);
+        }
 
         $baselineDa = $this->payrollArrearService->getCurrentTargetDaPercent($companyId);
         $oldDa = (float) ($company->default_da_percent ?? $baselineDa ?? 53);
@@ -225,6 +233,58 @@ class CompanyController extends Controller
             'payroll_revision' => $payrollRevision,
             'da_revision_event' => $daRevisionEvent,
             'arrear_preview' => $arrearPreview,
+        ]);
+    }
+
+    /**
+     * DA % for a past period. Only DA: HRA and the other settings in the same save are applied as usual, but the
+     * institute default DA is NOT changed (it is the current rate). Refused when the period touches a month whose
+     * payroll is already generated (those months keep what was paid; differences go through arrears).
+     *
+     * @param  array<string, mixed>  $payload
+     */
+    private function applyPastPeriodDa(Request $request, HrmsCompany $company, array $payload, string $periodTo): JsonResponse
+    {
+        $companyId = (string) $company->id;
+        $from = \Illuminate\Support\Carbon::parse((string) ($request->input('payroll_revision_effective_from') ?: now()->toDateString()))->toDateString();
+        $to = \Illuminate\Support\Carbon::parse($periodTo)->toDateString();
+        $da = (float) $payload['default_da_percent'];
+        unset($payload['default_da_percent']);
+        if (array_key_exists('default_hra_percent', $payload)
+            && abs((float) $payload['default_hra_percent'] - (float) ($company->default_hra_percent ?? 30)) >= 0.001) {
+            return response()->json(['error' => 'A past-period change applies to DA only. Save the HRA change separately (without an end date).'], 422);
+        }
+
+        $generated = \Illuminate\Support\Facades\DB::table('cirt_monthly_payroll')
+            ->where('company_id', $companyId)
+            ->whereDate('month_year', '>=', substr($from, 0, 7).'-01')
+            ->whereDate('month_year', '<=', $to)
+            ->selectRaw("to_char(month_year, 'Mon YYYY') as label, min(month_year) as m")
+            ->groupBy('label')->orderBy('m')->pluck('label')->all();
+        if ($generated !== []) {
+            return response()->json([
+                'error' => 'Payroll is already generated for '.implode(', ', $generated).'. A past DA period cannot include a generated month; end the period before it.',
+            ], 422);
+        }
+
+        if ($payload !== []) {
+            $company->update($payload);
+        }
+        $user = $request->user();
+        $summary = $this->payrollMasterService->applyInstituteDaForPastPeriod(
+            $companyId,
+            $da,
+            $from,
+            $to,
+            sprintf('Institute DA %.2f%% for %s to %s', $da, $from, $to),
+            (string) $user->id,
+        );
+
+        return response()->json([
+            'company' => $this->fixedOrganizationProfile($company->refresh()),
+            'payroll_revision' => $summary + ['period' => ['from' => $from, 'to' => $to, 'daPercent' => $da]],
+            'da_revision_event' => null,
+            'arrear_preview' => null,
         ]);
     }
 

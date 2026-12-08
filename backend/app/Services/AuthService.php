@@ -4,6 +4,7 @@ namespace App\Services;
 
 use App\Enums\AuthProvider;
 use App\Models\HrmsUser;
+use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\Hash;
 use Illuminate\Validation\ValidationException;
 
@@ -18,7 +19,7 @@ class AuthService
         $user = $this->findUserForLogin($email);
         if (! $user) {
             throw ValidationException::withMessages([
-                'email' => ['Invalid email or password.'],
+                'email' => ['Invalid email / employee code or password.'],
             ]);
         }
 
@@ -31,9 +32,11 @@ class AuthService
 
         if (empty($user->password_hash) || ! Hash::check($password, $user->password_hash)) {
             throw ValidationException::withMessages([
-                'email' => ['Invalid email or password.'],
+                'email' => ['Invalid email / employee code or password.'],
             ]);
         }
+
+        $this->assertAccessNotEnded($user);
 
         $this->defaultCompanyService->ensureUserOnDefaultCompany($user);
 
@@ -52,7 +55,16 @@ class AuthService
     public function findUserForLogin(string $email): ?HrmsUser
     {
         $identifier = mb_strtolower(trim($email));
+        if ($identifier === '') {
+            return null;
+        }
         $user = HrmsUser::query()->whereRaw('LOWER(email) = ?', [$identifier])->first();
+        if (! $user && ! str_contains($identifier, '@')) {
+            // Employee code login ("065", "EMP-001"): case and surrounding spaces do not matter. A code shared by
+            // more than one account never signs in (it would be ambiguous which password is meant).
+            $matches = HrmsUser::query()->whereRaw('LOWER(TRIM(employee_code)) = ?', [$identifier])->limit(2)->get();
+            $user = $matches->count() === 1 ? $matches->first() : null;
+        }
         if (! $user && $identifier === 'admin@cirt') {
             // CIRT's short administrator login is an alias for the existing
             // organization admin account; it must never create another user.
@@ -108,6 +120,8 @@ class AuthService
             ]);
         }
 
+        $this->assertAccessNotEnded($user);
+
         if ($user->employment_status?->value === 'past') {
             throw ValidationException::withMessages([
                 'email' => ['This user is offboarded and cannot sign in.'],
@@ -150,6 +164,32 @@ class AuthService
         }
 
         return $data;
+    }
+
+    /**
+     * An employee with a leaving date (Payroll Master deactivation, or offboarding with a last working date) can use
+     * the app up to and including that day, India time, and not from the next day. Reactivating clears the date.
+     * Returns the message to show, or null while access is still open.
+     */
+    public function accessEndedMessage(HrmsUser $user): ?string
+    {
+        $leaving = $user->date_of_leaving;
+        if ($leaving === null) {
+            return null;
+        }
+        $lastDay = Carbon::parse($leaving)->toDateString();
+        if ($lastDay >= Carbon::now('Asia/Kolkata')->toDateString()) {
+            return null;
+        }
+
+        return 'Your access ended after your last working day ('.Carbon::parse($lastDay)->format('d-m-Y').'). Please contact the administrator.';
+    }
+
+    public function assertAccessNotEnded(HrmsUser $user): void
+    {
+        if ($message = $this->accessEndedMessage($user)) {
+            throw ValidationException::withMessages(['email' => [$message]]);
+        }
     }
 
     public function logout(HrmsUser $user): void
