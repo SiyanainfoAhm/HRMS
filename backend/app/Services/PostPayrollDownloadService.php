@@ -1027,6 +1027,9 @@ final class PostPayrollDownloadService
                     }
                 }
                 $font('A'.($row + 1).':O'.($row + 1), 11, false);
+                // Labels are text (left) and amounts are numbers (right by default): left-align both rows so every
+                // amount starts directly under its label on the printout.
+                $ps->getStyle("A{$row}:O".($row + 1))->getAlignment()->setHorizontal(Alignment::HORIZONTAL_LEFT);
             }
 
             $ps->mergeCells("A{$total}:O{$total}");

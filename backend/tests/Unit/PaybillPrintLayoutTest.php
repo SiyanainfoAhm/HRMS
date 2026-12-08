@@ -82,6 +82,10 @@ final class PaybillPrintLayoutTest extends TestCase
         $this->assertEquals(9, $ps->getStyle("N{$label}")->getFont()->getSize(), 'a long label is one point smaller');
         $this->assertTrue($ps->getStyle("N{$label}")->getAlignment()->getShrinkToFit(), '"Custom Earnings" stays inside its own cell');
         $this->assertFalse($ps->getStyle("A{$label}")->getAlignment()->getShrinkToFit(), 'short labels are not shrunk');
+        foreach (['A', 'B', 'O'] as $col) {
+            $this->assertSame('left', $ps->getStyle("{$col}{$label}")->getAlignment()->getHorizontal(), "label {$col} left");
+            $this->assertSame('left', $ps->getStyle($col.($label + 1))->getAlignment()->getHorizontal(), "amount {$col} under its label");
+        }
         $this->assertEquals(11, $ps->getStyle('A'.($label + 1))->getFont()->getSize());
         $total = $titles[1] - 2;
         $this->assertStringStartsWith('Total Pay-166173', (string) $ps->getCell("A{$total}")->getValue());
