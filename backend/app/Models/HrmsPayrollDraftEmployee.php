@@ -26,6 +26,8 @@ class HrmsPayrollDraftEmployee extends Model
         'total_arrears' => 'float',
         'net_pay' => 'float',
         'row_payload' => 'array',
+        'master_baseline' => 'array',
+        'master_baseline_at' => 'datetime',
         'version' => 'integer',
     ];
 

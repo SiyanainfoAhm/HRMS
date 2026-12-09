@@ -254,7 +254,7 @@ final class PayrollMasterService
         ?string $reason,
         string $updatedBy,
     ): array {
-        $summary = ['revised' => 0, 'skipped' => 0, 'errors' => []];
+        $summary = ['revised' => 0, 'skipped' => 0, 'errors' => [], 'keptManual' => []];
         $samples = [];
 
         if (config('app.debug')) {
@@ -295,11 +295,17 @@ final class PayrollMasterService
                     );
 
                     if (Schema::hasTable('cirt_payroll_master_history')) {
+                        // Same rule as a per-employee revision: the old version stays effective (and is found by
+                        // Run Payroll for the months before $effectiveFrom) unless the change starts on or before
+                        // the day it started, i.e. it never took effect. Always marking it superseded made every
+                        // month before a DA change fall back to the NEW DA.
+                        $oldFrom = ($master->effective_from ?? $master->effective_start_date)?->toDateString();
+                        $neverEffective = $oldFrom === null || $effectiveFrom <= $oldFrom;
                         $this->archiveMasterToHistory(
                             $master,
                             'INSTITUTE_DA_HRA_REVISION',
                             $revisionReason,
-                            true,
+                            $neverEffective,
                             $updatedBy,
                             $master->id,
                             $historyEffectiveTo,
@@ -316,6 +322,11 @@ final class PayrollMasterService
                         'reason_for_change' => $revisionReason,
                         'reasonForChange' => $revisionReason,
                     ]));
+                    // Hand-entered transport / HRA amounts (e.g. a director's transport set to 0) stay as entered.
+                    [$validated, $keptFields] = $this->keepHandEnteredAmounts($companyId, $master, $validated);
+                    if ($keptFields !== []) {
+                        $summary['keptManual'][] = $this->keptManualLabel($master, $keptFields);
+                    }
 
                     $calc = $this->calculateMasterForCompany($companyId, $validated, null, null, $master->id);
                     $attrs = $this->filterExistingColumns(
@@ -337,6 +348,7 @@ final class PayrollMasterService
                 }
             });
         } catch (\Throwable $e) {
+            $summary['keptManual'] = []; // rolled back
             $summary['errors'][] = [
                 'employee' => '*',
                 'message' => $e->getMessage(),
@@ -358,6 +370,215 @@ final class PayrollMasterService
         }
 
         return $summary;
+    }
+
+    /**
+     * Institute DA for a PAST period only ("DA was 60% from 01-04-2026 to 30-06-2026"): every employee's master
+     * timeline gets DA $daPercent for [$from, $to]; before $from and after $to nothing changes, and the current DA
+     * (the open master row and the institute default) stays as it is. Run Payroll for a month resolves the master
+     * version effective on that month, so months in the period are calculated at this DA.
+     *
+     * Per employee:
+     *  - dated history versions overlapping the period are split at its edges; the inside part is rewritten with
+     *    the new DA (all other values kept);
+     *  - the current master: if it starts on/before $to, its part before $from is archived as history, the part in
+     *    the period is written with the new DA, and the current row then starts the day after $to (same values);
+     *  - days of the period that no version covers (e.g. before the employee's first dated version) get the current
+     *    master's values with the new DA.
+     * No DA revision event (arrears) is created.
+     *
+     * @return array{revised: int, skipped: int, errors: list<array{employee: string, message: string}>}
+     */
+    public function applyInstituteDaForPastPeriod(
+        string $companyId,
+        float $daPercent,
+        string $from,
+        string $to,
+        ?string $reason,
+        string $updatedBy,
+    ): array {
+        $summary = ['revised' => 0, 'skipped' => 0, 'errors' => [], 'keptManual' => []];
+        $reason ??= sprintf('Institute DA %.2f%% for %s to %s', $daPercent, $from, $to);
+        $day = fn (string $d, int $n) => Carbon::parse($d)->addDays($n)->toDateString();
+        $dateOf = fn ($v) => $v === null ? null : substr($v instanceof \DateTimeInterface ? $v->format('Y-m-d') : (string) $v, 0, 10);
+
+        DB::transaction(function () use ($companyId, $daPercent, $from, $to, $reason, $updatedBy, $day, $dateOf, &$summary) {
+            $masters = HrmsPayrollMaster::query()
+                ->where('company_id', $companyId)
+                ->whereNull('effective_to')
+                ->orderBy('employee_code')
+                ->lockForUpdate()
+                ->get();
+
+            foreach ($masters as $master) {
+                $employeeUserId = (string) ($master->employee_user_id ?? $master->user_id ?? '');
+                if ($employeeUserId === '') {
+                    $summary['skipped']++;
+
+                    continue;
+                }
+                $covered = []; // [start, end] parts of the period already written
+                $kept = []; // hand-entered amounts kept as entered
+
+                // 1. Dated history versions overlapping the period.
+                $history = HrmsPayrollMasterHistory::query()
+                    ->where('company_id', $companyId)
+                    ->where('is_superseded', false)
+                    ->where(function ($q) use ($employeeUserId) {
+                        $q->where('employee_user_id', $employeeUserId)->orWhere('user_id', $employeeUserId);
+                    })
+                    ->whereNotNull('effective_to')
+                    ->whereDate('effective_to', '>=', $from)
+                    ->whereRaw('COALESCE(effective_from, effective_start_date) <= ?', [$to])
+                    ->lockForUpdate()
+                    ->get();
+                foreach ($history as $row) {
+                    $a = $dateOf($row->effective_from ?? $row->effective_start_date);
+                    $b = $dateOf($row->effective_to);
+                    if ($a === null || $b === null || $b < $a) {
+                        continue; // an inverted (never effective) row is ignored by the payroll lookup as well
+                    }
+                    $base = $this->historyToMasterModel($row);
+                    $inStart = max($a, $from);
+                    $inEnd = min($b, $to);
+                    if ($b > $to) {
+                        // the part after the period keeps its values
+                        $this->archiveDatedVersion($base, $day($to, 1), $b, false, $updatedBy, 'INSTITUTE_DA_PERIOD_SPLIT', $row->archive_reason);
+                    }
+                    if ($a < $from) {
+                        $row->forceFill(['effective_to' => $day($from, -1), 'effective_end_date' => $day($from, -1)])->save();
+                    } else {
+                        $row->forceFill(['is_superseded' => true])->save();
+                    }
+                    $this->archiveDatedVersion($this->withDaPercent($companyId, $base, $daPercent, $kept), $inStart, $inEnd, false, $updatedBy, 'INSTITUTE_DA_PERIOD', $reason);
+                    $covered[] = [$inStart, $inEnd];
+                }
+
+                // 2. The current master row.
+                $currentFrom = $dateOf($master->effective_from ?? $master->effective_start_date) ?? '1900-01-01';
+                if ($currentFrom <= $to) {
+                    if ($currentFrom < $from) {
+                        $this->archiveDatedVersion($master, $currentFrom, $day($from, -1), false, $updatedBy, 'INSTITUTE_DA_PERIOD_SPLIT', $master->reason_for_change);
+                    }
+                    $inStart = max($currentFrom, $from);
+                    $this->archiveDatedVersion($this->withDaPercent($companyId, $master, $daPercent, $kept), $inStart, $to, false, $updatedBy, 'INSTITUTE_DA_PERIOD', $reason);
+                    $covered[] = [$inStart, $to];
+                    // Same values, now starting after the period (a plain date move: no recalculation, no events).
+                    DB::table('cirt_payroll_master')->where('id', $master->id)
+                        ->update(['effective_from' => $day($to, 1), 'effective_start_date' => $day($to, 1), 'updated_at' => now()]);
+                }
+
+                // 3. Days of the period no version covers: current values with the new DA.
+                usort($covered, fn ($x, $y) => strcmp($x[0], $y[0]));
+                $cursor = $from;
+                $gaps = [];
+                foreach ($covered as [$s, $e]) {
+                    if ($s > $cursor) {
+                        $gaps[] = [$cursor, $day($s, -1)];
+                    }
+                    if ($e >= $cursor) {
+                        $cursor = $day($e, 1);
+                    }
+                }
+                if ($cursor <= $to) {
+                    $gaps[] = [$cursor, $to];
+                }
+                foreach ($gaps as [$s, $e]) {
+                    $this->archiveDatedVersion($this->withDaPercent($companyId, $master, $daPercent, $kept), $s, $e, false, $updatedBy, 'INSTITUTE_DA_PERIOD', $reason);
+                }
+
+                if ($kept !== []) {
+                    $summary['keptManual'][] = $this->keptManualLabel($master, $kept);
+                }
+                $summary['revised']++;
+            }
+        });
+
+        return $summary;
+    }
+
+    /**
+     * A copy of a master version with another DA %, every DA-dependent amount recalculated (not saved).
+     * Hand-entered transport / HRA amounts are kept; their names are added to $kept.
+     *
+     * @param  list<string>  $kept
+     */
+    private function withDaPercent(string $companyId, HrmsPayrollMaster $base, float $daPercent, array &$kept = []): HrmsPayrollMaster
+    {
+        $validated = $this->backfillPayloadFromExistingMaster($base, $this->masterToRevisionPayload($base, ['da_percent' => $daPercent]));
+        [$validated, $keptFields] = $this->keepHandEnteredAmounts($companyId, $base, $validated);
+        $kept = array_values(array_unique([...$kept, ...$keptFields]));
+        $calc = $this->calculateMasterForCompany($companyId, $validated, null, null, $base->id);
+        $attrs = $this->filterExistingColumns($this->mergeCalculated($validated, $calc, $companyId, $base->created_by, true));
+        $copy = new HrmsPayrollMaster;
+        $copy->forceFill(array_merge($base->getAttributes(), $attrs, ['id' => $base->id, 'da_percent' => $daPercent]));
+
+        return $copy;
+    }
+
+    /**
+     * An institute DA/HRA change recalculates the DA-dependent amounts of every employee. Transport that was entered
+     * by hand must not be replaced by the pay-level slab: it is "hand-entered" when the stored base / DA / total
+     * differs (by a rupee or more) from what the formula gives for the version's OWN DA, e.g. a director whose
+     * transport was set to 0. It is then pinned into $payload so the calculator keeps it:
+     *  - transport base: kept as entered;
+     *  - transport DA: recalculated on the kept base at the new DA unless it was itself hand-entered;
+     *  - transport total: base + DA unless it was itself hand-entered.
+     * (HRA has no stored amount on the master; it is always HRA % of basic.)
+     *
+     * @param  array<string, mixed>  $payload
+     * @return array{0: array<string, mixed>, 1: list<string>} payload, kept field labels
+     */
+    private function keepHandEnteredAmounts(string $companyId, HrmsPayrollMaster $master, array $payload): array
+    {
+        $formula = $this->calculateMasterForCompany(
+            $companyId,
+            $this->backfillPayloadFromExistingMaster($master, $this->masterToRevisionPayload($master)),
+            null,
+            null,
+            $master->id,
+        );
+        $differs = static fn ($stored, $expected): bool => $stored !== null && $stored !== ''
+            && abs((float) $stored - (float) $expected) >= 1.0;
+        $kept = [];
+
+        $base = $master->transport_base;
+        $da = (float) ($master->transport_da ?? 0);
+        $total = $master->transport_total;
+        if ($differs($base, $formula['transport_base']) || $differs($master->transport_da, $formula['transport_da']) || $differs($total, $formula['transport_total'])) {
+            $kept[] = 'transport';
+            if ($base !== null && $base !== '') {
+                $payload['transport_base'] = (float) $base;
+                if ($differs($master->transport_da, \App\Support\Money::percentOf((float) $base, (float) ($master->da_percent ?? 0)))) {
+                    $payload['transport_da'] = $da;
+                }
+                if ($differs($total, \App\Support\Money::roundMoney((float) $base + $da))) {
+                    $payload['transport_total'] = (float) $total;
+                }
+            } elseif ($total !== null && $total !== '') {
+                $payload['transport_total'] = (float) $total;
+            }
+        }
+
+        return [$payload, $kept];
+    }
+
+    /** @param  list<string>  $fields */
+    private function keptManualLabel(HrmsPayrollMaster $master, array $fields): string
+    {
+        $who = trim(implode(' · ', array_filter([(string) ($master->employee_code ?? ''), (string) ($master->name ?? '')])));
+
+        return ($who !== '' ? $who : (string) $master->id).' ('.implode(', ', $fields).')';
+    }
+
+    /** Writes $version as a dated, effective history row for [$start, $end]. */
+    private function archiveDatedVersion(HrmsPayrollMaster $version, string $start, string $end, bool $superseded, string $by, string $action, ?string $reason): void
+    {
+        $copy = new HrmsPayrollMaster;
+        $copy->forceFill(array_merge($version->getAttributes(), [
+            'effective_from' => $start, 'effective_start_date' => $start, 'effective_to' => null, 'effective_end_date' => null,
+        ]));
+        $this->archiveMasterToHistory($copy, $action, $reason, $superseded, $by, null, $end);
     }
 
     /**
@@ -1344,10 +1565,11 @@ final class PayrollMasterService
         return null;
     }
 
-    public function deactivate(HrmsPayrollMaster $master): HrmsPayrollMaster
+    /** @param  string  $status  inactive, retired, deceased or resigned (anything else -> inactive) */
+    public function deactivate(HrmsPayrollMaster $master, string $status = 'inactive'): HrmsPayrollMaster
     {
         $master->update([
-            'status' => 'inactive',
+            'status' => in_array($status, ['inactive', 'retired', 'deceased', 'resigned'], true) ? $status : 'inactive',
             'updated_at' => now(),
         ]);
 
@@ -1991,10 +2213,49 @@ final class PayrollMasterService
         unset($attrs['history_id'], $attrs['original_master_id'], $attrs['archive_action'], $attrs['archive_reason'],
             $attrs['is_superseded'], $attrs['archived_at'], $attrs['archived_by'], $attrs['replaced_by_master_id']);
         $attrs['id'] = $history->original_master_id ?? $history->history_id;
+        $attrs = $this->withCurrentCpfSettings($history, $attrs);
         $master->forceFill($attrs);
         $master->exists = false;
 
         return $master;
+    }
+
+    /** CPF settings of a master; the history table has no columns for them. */
+    private const CPF_SETTING_COLUMNS = [
+        'cpf_use_company_settings', 'cpf_percentage_override', 'cpf_basis_field_keys_override',
+        'cpf_calculation_mode', 'cpf_fixed_amount',
+    ];
+
+    /**
+     * Older master versions (a DA past period, an earlier revision) come from the history table, which does not store
+     * the CPF settings. Without this, an employee with "Custom CPF: fixed 0" (e.g. a director) got the institute CPF
+     * in every month that uses an older version. Such months take the employee's CPF settings from the current master.
+     */
+    private function withCurrentCpfSettings(HrmsPayrollMasterHistory $history, array $attrs): array
+    {
+        $missing = array_values(array_diff(self::CPF_SETTING_COLUMNS, array_keys($attrs)));
+        if ($missing === []) {
+            return $attrs;
+        }
+        $current = $history->original_master_id ? HrmsPayrollMaster::query()->find($history->original_master_id) : null;
+        if (! $current && $history->employee_user_id) {
+            $current = HrmsPayrollMaster::query()
+                ->where('company_id', $history->company_id)
+                ->where('employee_user_id', $history->employee_user_id)
+                ->orderByRaw('effective_to IS NOT NULL')
+                ->orderByDesc('effective_from')
+                ->first();
+        }
+        if ($current) {
+            $currentAttrs = $current->getAttributes();
+            foreach ($missing as $key) {
+                if (array_key_exists($key, $currentAttrs)) {
+                    $attrs[$key] = $currentAttrs[$key];
+                }
+            }
+        }
+
+        return $attrs;
     }
 
     public function findMasterOrHistoryById(string $id): ?HrmsPayrollMaster

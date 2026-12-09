@@ -22,4 +22,11 @@ final class RetiredPayrollFieldsAuditTest extends TestCase
         $this->assertContains('rows.0.sp_pay_paid = 1000', $found);
         $this->assertCount(3, $found);
     }
+    public function test_telephone_allowance_keys_are_checked_with_their_own_key_list(): void
+    {
+        $payload = json_decode('{"governmentMonthly":{"customEarnings":{"telephone_allowance":350,"special_allowance":200}},"rows":[{"telephoneAllowance":"12"},{"telephone_allowance":0}]}');
+        $found = RetiredPayrollFieldsAudit::nonZeroPaths($payload, '', RetiredPayrollFieldsAudit::TELEPHONE_KEYS);
+        $this->assertSame(['governmentMonthly.customEarnings.telephone_allowance = 350', 'rows.0.telephoneAllowance = "12"'], $found);
+        $this->assertSame([], RetiredPayrollFieldsAudit::nonZeroPaths($payload), 'the Special Pay / Std Licence Fee key list does not match telephone keys');
+    }
 }

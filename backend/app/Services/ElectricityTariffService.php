@@ -295,7 +295,24 @@ class ElectricityTariffService
     {
         $slabs = is_array($tariff['slabs'] ?? null) ? $tariff['slabs'] : [];
         if ($tariff && $slabs !== []) {
-            $sthir = $this->roundMoney2((float) ($tariff['sthirAakar'] ?? $tariff['sthir_aakar'] ?? 0));
+            // Mirrors electricityTariffCalculation.ts: no consumption recorded → no bill.
+            // The fixed charge (Sthir Aakar), flat fuel charge and duty apply only when units are consumed.
+            if ($units <= 0) {
+                return [
+                    'tariffId' => $tariff['id'] ?? null,
+                    'sthirAakar' => 0.0,
+                    'consumptionCharge' => 0.0,
+                    'vahanAakar' => 0.0,
+                    'fuelCharge' => 0.0,
+                    'subtotal' => 0.0,
+                    'dutyPercentage' => max(0, (float) ($tariff['dutyPercentage'] ?? $tariff['duty_percentage'] ?? 0)),
+                    'dutyAmount' => 0.0,
+                    'totalExact' => 0.0,
+                    'total' => 0.0,
+                    'slabPortions' => [],
+                ];
+            }
+            $sthir =$this->roundMoney2((float) ($tariff['sthirAakar'] ?? $tariff['sthir_aakar'] ?? 0));
             $vahanRate = max(0, (float) ($tariff['vahanAakarPerUnit'] ?? $tariff['vahan_aakar_per_unit'] ?? 0));
             $dutyPct = max(0, (float) ($tariff['dutyPercentage'] ?? $tariff['duty_percentage'] ?? 0));
             $slabInput = array_map(static function ($s) {

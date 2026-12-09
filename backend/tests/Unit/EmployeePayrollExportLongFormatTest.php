@@ -53,7 +53,7 @@ final class EmployeePayrollExportLongFormatTest extends TestCase
         $this->assertSame('Year', $headers[19]);
         $this->assertSame('Through Day', $headers[20]);
         $this->assertContains('Basic Paid', $headers);
-        $this->assertContains('Telephone Allowance', $headers);
+        $this->assertNotContains('Telephone Allowance', $headers, 'removed field');
         $this->assertContains('Incentive', $headers);
         $this->assertContains('PR Bonus', $headers);
         $this->assertContains('Reimbursement', $headers);
@@ -130,7 +130,7 @@ final class EmployeePayrollExportLongFormatTest extends TestCase
             'cpf_arrear' => 10,
             'net_arrear' => 140,
             'net_salary' => 132770,
-            'custom_earnings' => ['Special Allowance' => 2500, 'telephone_allowance' => 350],
+            'custom_earnings' => ['Special Allowance' => 2500],
             'custom_deductions' => ['gpf' => 41666],
         ]);
         $payslip = new HrmsPayslip;
@@ -182,7 +182,7 @@ final class EmployeePayrollExportLongFormatTest extends TestCase
         $this->assertSame(4870.0, $map['Electricity']);
         $this->assertSame(350.0, $map['Electricity Units']);
         $this->assertSame(2500.0, $map['Special Allowance']);
-        $this->assertSame(350.0, $map['Telephone Allowance']);
+        $this->assertArrayNotHasKey('Telephone Allowance', $map);
         $this->assertSame(125.0, $map['Incentive'], 'the payslip incentive is an earning labelled Incentive, not Advance');
         $this->assertArrayNotHasKey('Advance', $map);
         $this->assertSame(250.0, $map['PR Bonus']);

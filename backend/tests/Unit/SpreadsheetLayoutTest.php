@@ -154,7 +154,8 @@ final class SpreadsheetLayoutTest extends TestCase
         $this->assertSame(SpreadsheetLayout::FORMAT_AMOUNT, $pay->getStyle('G4')->getNumberFormat()->getFormatCode());
         $this->assertSame('right', $pay->getStyle('G4')->getAlignment()->getHorizontal());
         $this->assertSame('C4', $pay->getFreezePane());
-        $this->assertSame('landscape', $pay->getPageSetup()->getOrientation());
+        // Fanfold paper (34.54 x 30.48 cm, the width already the long side): portrait, fit to several pages wide (PrintPaper).
+        $this->assertSame('portrait', $pay->getPageSetup()->getOrientation());
         $this->assertTrue($pay->getPageSetup()->getFitToPage());
 
         $div = $this->roundTrip($svc->buildDivisionWise($this->rows(), 202609))->getSheetByName('Division');

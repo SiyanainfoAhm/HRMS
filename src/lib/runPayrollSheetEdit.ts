@@ -4,7 +4,7 @@
  * recompute that would overwrite other components.
  */
 import { roundMoney } from "./money";
-import { arrearChain } from "./payrollArrearCalc";
+import { arrearChain, cpfOnArrears, isCpfMember } from "./payrollArrearCalc";
 import type {
   GovernmentDeductionDefaults,
   GovernmentEarningPaidOverrides,
@@ -12,6 +12,7 @@ import type {
 import { sumCustomBagForTotal, normalizeDynamicFieldBag, type PayrollFieldDefinition } from "@/lib/payrollFieldTypes";
 import { hasOwn, parseAmountOrZero } from "@/lib/effectivePayrollValue";
 import type { GovRecalcPayload } from "@/lib/govRunPayrollCompute";
+import { DAY_DEPENDENT_MASTER_OVERRIDE_KEYS } from "@/lib/payrollDraftMasterSync";
 
 /**
  * Editable Run Payroll monthly snapshot.
@@ -311,9 +312,8 @@ export function applyGovernmentSheetMonetaryEdit<T extends GovernmentSheetRow>(
   let daArrear = amount(row.daArrear ?? gm.daArrearsPaid ?? gm.da_arrears_paid);
   let transportArrear = amount(row.transportArrear ?? gm.transportArrearsPaid ?? gm.transport_arrears_paid);
   let grossArrear = 0;
-  let cpfArrear = amount(row.cpfArrear ?? gm.cpfArrear ?? gm.cpf_arrear);
+  let cpfArrear = 0;
   let netArrear = 0;
-  ({ grossArrear, netArrear } = arrearChain(daArrear, transportArrear, cpfArrear));
 
   if (field.startsWith("govEarning_")) {
     const key = field.slice("govEarning_".length) as SheetEarningKey;
@@ -383,25 +383,17 @@ export function applyGovernmentSheetMonetaryEdit<T extends GovernmentSheetRow>(
     row = { ...row, [key]: value } as T;
   } else if ((SHEET_ARREAR_KEYS as readonly string[]).includes(field)) {
     const arrearKey = field as SheetArrearKey;
-    // Only DA, TR and CPF Arrears are inputs. Gross Arrears (= DA + TR) and Net Arrears (= Gross - CPF Arr)
-    // are read-only results of arrearChain, so an edit of either is ignored.
-    if (arrearKey === "grossArrear" || arrearKey === "netArrear") return row;
+    // Only DA and TR Arrears are inputs. Gross Arrears (= DA + TR), CPF Arr (= 12% of Gross for a CPF member)
+    // and Net Arrears (= Gross - CPF Arr) are derived below, so an edit of any of them is ignored.
+    if (arrearKey === "grossArrear" || arrearKey === "netArrear" || arrearKey === "cpfArrear") return row;
     if (arrearKey === "daArrear") daArrear = value;
-    else if (arrearKey === "transportArrear") transportArrear = value;
-    else cpfArrear = value;
-    ({ grossArrear, netArrear } = arrearChain(daArrear, transportArrear, cpfArrear));
+    else transportArrear = value;
     gm = {
       ...gm,
       daArrearsPaid: daArrear,
       transportArrearsPaid: transportArrear,
       da_arrears_paid: daArrear,
       transport_arrears_paid: transportArrear,
-      grossArrear,
-      cpfArrear,
-      netArrear,
-      gross_arrear: grossArrear,
-      cpf_arrear: cpfArrear,
-      net_arrear: netArrear,
     };
     // Arrear edits are sheet-only; do not freeze earnings/deductions or force CPF override.
     gr = { ...gr };
@@ -409,11 +401,16 @@ export function applyGovernmentSheetMonetaryEdit<T extends GovernmentSheetRow>(
     return row;
   }
 
-  // One arrears chain for every edit: Gross Arrears = DA + TR, Net Arrears = Gross - CPF Arr.
+  // One arrears chain for every edit: Gross Arrears = DA + TR, CPF Arr = ROUND(12% x Gross) for a CPF member
+  // (regular CPF > 0 after this edit, else 0), Net Arrears = Gross - CPF Arr. Same rule as the server save.
+  cpfArrear = cpfOnArrears(daArrear, transportArrear, isCpfMember(gm));
+  ({ grossArrear, netArrear } = arrearChain(daArrear, transportArrear, cpfArrear));
   gm = {
     ...gm,
     grossArrear,
     gross_arrear: grossArrear,
+    cpfArrear,
+    cpf_arrear: cpfArrear,
     netArrear,
     net_arrear: netArrear,
   };
@@ -498,8 +495,12 @@ export function clearDayDependentOverridesFromGovRecalc(gr: GovRecalcPayload): G
   for (const key of DAY_DEPENDENT_EARNING_KEYS) delete earnings[key];
   const deductions = { ...(gr.deductionPaidOverrides ?? {}) } as Record<string, number>;
   for (const key of DAY_DEPENDENT_DEDUCTION_KEYS) delete deductions[key];
+  // One-month overrides of the same pay-day-dependent lines go with them (a typed Basic rate stays).
+  const masterOverrides = { ...(gr.masterOverrides ?? {}) } as Record<string, number>;
+  for (const key of DAY_DEPENDENT_MASTER_OVERRIDE_KEYS) delete masterOverrides[key];
   return {
     ...gr,
+    ...(gr.masterOverrides ? { masterOverrides: Object.keys(masterOverrides).length ? masterOverrides : undefined } : {}),
     earningPaidOverrides: Object.keys(earnings).length ? (earnings as GovRecalcPayload["earningPaidOverrides"]) : undefined,
     deductionPaidOverrides: Object.keys(deductions).length ? (deductions as GovRecalcPayload["deductionPaidOverrides"]) : undefined,
     cpfManualOverride: false,

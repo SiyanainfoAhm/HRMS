@@ -275,12 +275,11 @@ final class PayrollDynamicFieldsTest extends TestCase
         $this->assertFileExists(dirname(__DIR__, 2).'/app/Support/PayrollFieldRegistry.php');
     }
 
-    public function test_system_registry_keeps_gpf_and_telephone_as_separate_classified_components(): void
+    public function test_system_registry_keeps_gpf_classified_and_has_no_telephone_allowance(): void
     {
         $defs = collect(PayrollFieldRegistry::systemFieldDefinitions())->keyBy('field_key');
 
-        $this->assertSame('earnings', $defs['telephone_allowance']['field_group']);
-        $this->assertTrue($defs['telephone_allowance']['include_in_total_earnings']);
+        $this->assertArrayNotHasKey('telephone_allowance', $defs->all(), 'Telephone Allowance was removed');
         $this->assertSame('deductions', $defs['gpf']['field_group']);
         $this->assertTrue($defs['gpf']['include_in_total_deductions']);
         $this->assertNotSame($defs['gpf']['field_key'], $defs['cpf']['field_key']);

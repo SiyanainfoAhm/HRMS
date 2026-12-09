@@ -45,6 +45,34 @@ final class PayrollTotals
         return ['grossArrear' => $gross, 'netArrear' => Money::roundMoney($gross - $n($cpf))];
     }
 
+    /** CPF rate on arrears, in percent (CIRT DA arrears statement: 12% of DA + TR arrears). */
+    public const CPF_ARREAR_PERCENT = 12;
+
+    /**
+     * THE CPF on arrears (mirror: cpfOnArrears in src/lib/payrollArrearCalc.ts, shared fixture
+     * tests/fixtures/cpf_arrear_cases.json): ROUND(12% x (DA arrears + TR arrears)), rounded once on the total,
+     * and 0 for an employee who is not a CPF member. CPF Arr is derived, never typed.
+     */
+    public static function cpfOnArrears(mixed $da, mixed $tr, bool $cpfMember = true): float
+    {
+        if (! $cpfMember) return 0.0;
+        $gross = self::arrearChain($da, $tr, 0)['grossArrear'];
+        if ($gross <= 0) return 0.0;
+
+        return Money::percentOf($gross, self::CPF_ARREAR_PERCENT);
+    }
+
+    /**
+     * A CPF member for the month = the row carries a regular CPF deduction (> 0). GPF subscribers and others
+     * without CPF have 0 there. (cpf_no is not used: GPF numbers are imported into the same column.)
+     */
+    public static function isCpfMember(array $gm): bool
+    {
+        $ded = is_array($gm['deductions'] ?? null) ? $gm['deductions'] : [];
+
+        return self::amount($ded['cpf'] ?? $gm['cpf_amount'] ?? 0) > 0;
+    }
+
     /** DA, TR and CPF Arrears of a monthly snapshot (camel or snake keys). */
     private static function arrearInputs(array $gm): array
     {

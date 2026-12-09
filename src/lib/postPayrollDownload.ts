@@ -1,10 +1,10 @@
 import { isValidYm } from "@/lib/dateInputs";
 
 /**
- * The four post-payroll Excel reports. The export itself is built by the backend (PostPayrollDownloadService);
+ * The post-payroll Excel reports. The export itself is built by the backend (PostPayrollDownloadService);
  * this module only asks for it and saves the file under the name the server sends.
  */
-export type PostPayrollReportType = "tds" | "cpf" | "division-wise" | "paybill";
+export type PostPayrollReportType = "tds" | "cpf" | "division-wise" | "paybill" | "retirement-benefits";
 
 export const POST_PAYROLL_REPORTS: ReadonlyArray<{
   type: PostPayrollReportType;
@@ -15,7 +15,18 @@ export const POST_PAYROLL_REPORTS: ReadonlyArray<{
   { type: "cpf", label: "CPF / VPF Statement", description: "CPF and VPF for the month, with totals" },
   { type: "division-wise", label: "Division-Wise Salary", description: "Employees under each division, with subtotals" },
   { type: "paybill", label: "Paybill", description: "Earnings, deductions and net pay per employee" },
+  {
+    type: "retirement-benefits",
+    label: "Gratuity & Leave Encashment",
+    description: "Employees deactivated in the month, with gratuity and leave encashment",
+  },
 ];
+
+/** "2026-11" -> "November 2026" */
+function monthLabel(ym: string): string {
+  const [y, m] = ym.split("-").map(Number);
+  return `${new Date(Date.UTC(y, m - 1, 1)).toLocaleString("en-GB", { month: "long", timeZone: "UTC" })} ${y}`;
+}
 
 /** "2026-09" -> { year: "2026", month: "9" } */
 function splitYm(ym: string): { year: string; month: string } {
@@ -94,7 +105,11 @@ export async function downloadPostPayrollReport(
   const res = await fetchFn(postPayrollReportUrl(type, ym, toYm));
   if (!res.ok) {
     const data = await res.json().catch(() => ({}));
-    throw new Error(data?.message || data?.error || "Could not create the file.");
+    const fallback =
+      type === "retirement-benefits" && res.status === 404
+        ? `No employee was deactivated in ${monthLabel(ym)}, so there is no gratuity / leave encashment to download.`
+        : "Could not create the file.";
+    throw new Error(data?.message || data?.error || fallback);
   }
   const blob = await res.blob();
   const name = fileNameFromDisposition(res.headers.get("content-disposition"), `${type}_${ym.replace("-", "")}.xlsx`);

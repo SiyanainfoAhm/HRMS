@@ -24,6 +24,7 @@ import {
 import { equivalentPayableDays } from "@/lib/payrollLeaveDays";
 import { normalizeLeaveLines, type LeaveLine } from "@/lib/leaveDeductions";
 import { LeaveLinesEditor } from "./LeaveLinesEditor";
+import { CLEAR_MASTER_OVERRIDE_PREFIX, overrideHintsForRow } from "@/lib/payrollDraftMasterSync";
 import {
   GOV_PREVIEW_DEDUCTION_FIELDS,
   GOV_PREVIEW_EARNING_FIELDS,
@@ -36,6 +37,13 @@ import {
   payrollDaysInputClass,
   v,
 } from "./payrollRunPreviewShared";
+
+/** Advance / PR Bonus / Reimb.: row-level payable earnings, edited in the Earnings row (field = row key). */
+const RUN_PAYROLL_SIDE_EARNINGS = [
+  { key: "incentive", label: "Advance" },
+  { key: "prBonus", label: "PR Bonus" },
+  { key: "reimbursement", label: "Reimb." },
+] as const;
 
 function leaveMetaFromRow(row: GovernmentRunPreviewRow) {
   const gr = row.govRecalc as {
@@ -255,6 +263,8 @@ type Props = {
   /** Active definitions from Settings. Saved payroll snapshots retain their original fields. */
   payrollFieldDefs?: PayrollFieldDefinition[];
   preserveSavedFields?: boolean;
+  /** Open month: highlight one-month overrides of master values and offer "Use master". */
+  showMasterOverrides?: boolean;
   onUpdate: (employeeUserId: string, field: string, value: number | string) => void;
   /** A leave-line month lookup is running: the leave editor disables Add leave line. */
   leaveBusy?: boolean;
@@ -499,12 +509,7 @@ function ArrearsUnpaidSection({
           onChange={(n) => onUpdate(row.employeeUserId, "transportArrear", n)}
         />
         <ArrearField label={PAYROLL_LABELS.grossArrears} value={arrears.grossArrear} readOnly derivedHint="= DA + TR" />
-        <ArrearField
-          label={PAYROLL_LABELS.cpfArrears}
-          value={arrears.cpfArrear}
-          readOnly={readOnly}
-          onChange={(n) => onUpdate(row.employeeUserId, "cpfArrear", n)}
-        />
+        <ArrearField label={PAYROLL_LABELS.cpfArrears} value={arrears.cpfArrear} readOnly derivedHint="= 12% of Gross" />
         <ArrearField label={PAYROLL_LABELS.netArrears} value={arrears.netArrear} readOnly derivedHint="= Gross - CPF Arr" />
       </div>
     </section>
@@ -522,6 +527,7 @@ function GovernmentEmployeeDetail({
   customDeductionFields,
   payrollFieldDefs,
   preserveSavedFields,
+  showMasterOverrides,
   onUpdate,
   leaveBusy,
   onLeaveShown,
@@ -536,12 +542,26 @@ function GovernmentEmployeeDetail({
   customDeductionFields: PayrollFieldDefinition[];
   payrollFieldDefs?: PayrollFieldDefinition[];
   preserveSavedFields?: boolean;
+  showMasterOverrides?: boolean;
   onUpdate: Props["onUpdate"];
   leaveBusy?: boolean;
   onLeaveShown?: Props["onLeaveShown"];
 }) {
   const scrollerRef = useRef<PayrollScrollerHandle>(null);
   const g = row.governmentMonthly;
+  // One-month overrides of master values: highlighted, with "Use master" to go back to the Payroll Master value.
+  const overrideHints = showMasterOverrides
+    ? overrideHintsForRow(row as { govRecalc?: unknown; masterCurrent?: unknown })
+    : {};
+  const overrideHint = (sheetKey: string): string | undefined => {
+    const h = overrideHints[sheetKey];
+    if (!h) return undefined;
+    return h.master != null ? `Override · master ${fmtIn(h.master)}` : "One-month override";
+  };
+  const clearOverride = (sheetKey: string): (() => void) | undefined => {
+    const h = overrideHints[sheetKey];
+    return h ? () => onUpdate(row.employeeUserId, `${CLEAR_MASTER_OVERRIDE_PREFIX}${h.key}`, 0) : undefined;
+  };
   const leave = leaveMetaFromRow(row);
   const gRecord = g as Record<string, unknown> | null | undefined;
   const grLeave = row.govRecalc as
@@ -684,45 +704,6 @@ function GovernmentEmployeeDetail({
                 </p>
 
               </div>
-              <div>
-                <p className="text-[10px] font-medium uppercase tracking-wide text-slate-500">Advance</p>
-                {readOnly ? (
-                  <p className="text-[13px] tabular-nums">{fmtIn(row.incentive ?? 0)}</p>
-                ) : (
-                  <MoneyInput value={row.incentive ?? 0} onChange={(n) => onUpdate(row.employeeUserId, "incentive", n)} className={inpWide} />
-                )}
-              </div>
-              <div>
-                <p className="text-[10px] font-medium uppercase tracking-wide text-slate-500">PR Bonus</p>
-                {readOnly ? (
-                  <p className="text-[13px] tabular-nums">{fmtIn(row.prBonus ?? 0)}</p>
-                ) : (
-                  <MoneyInput value={row.prBonus ?? 0} onChange={(n) => onUpdate(row.employeeUserId, "prBonus", n)} className={inpWide} />
-                )}
-              </div>
-              <div>
-                <p className="text-[10px] font-medium uppercase tracking-wide text-slate-500">EOL (Enc.)</p>
-                {readOnly ? (
-                  <p className="text-[13px] tabular-nums">{fmtIn(v(g, "encashmentPaid"))}</p>
-                ) : (
-                  <MoneyInput value={v(g, "encashmentPaid")} onChange={(n) => onUpdate(row.employeeUserId, "govEarning_encashmentPaid", n)} className={inpWide} />
-                )}
-              </div>
-              {v(g, "encashmentDaPaid") !== 0 ? (
-                // Encashment DA is no longer entered. An amount already saved on this row stays in its totals and is shown read-only.
-                <div>
-                  <p className="text-[10px] font-medium uppercase tracking-wide text-slate-500">Enc. DA (earlier entry)</p>
-                  <p className="text-[13px] tabular-nums">{fmtIn(v(g, "encashmentDaPaid"))}</p>
-                </div>
-              ) : null}
-              <div>
-                <p className="text-[10px] font-medium uppercase tracking-wide text-slate-500">Reimb.</p>
-                {readOnly ? (
-                  <p className="text-[13px] tabular-nums">{fmtIn(row.reimbursement ?? 0)}</p>
-                ) : (
-                  <MoneyInput value={row.reimbursement ?? 0} onChange={(n) => onUpdate(row.employeeUserId, "reimbursement", n)} className={inpWide} />
-                )}
-              </div>
             </div>
             <div className="mt-2 flex flex-wrap gap-1">
               {row.payslipPending ? (
@@ -755,13 +736,26 @@ function GovernmentEmployeeDetail({
                         label={label}
                         readOnly={readOnly}
                         value={v(g, key)}
+                        overrideHint={overrideHint(key)}
+                        onClearOverride={clearOverride(key)}
                         onChange={(n) => onUpdate(row.employeeUserId, `govEarning_${key}`, n)}
                       />
                     ),
                   )}
                   {v(g, "encashmentDaPaid") !== 0 ? (
+                    // Encashment DA is no longer entered. An amount already saved on this row stays in its totals and is shown read-only.
                     <FieldChip label="Enc. DA (earlier entry)" readOnly value={v(g, "encashmentDaPaid")} onChange={() => {}} />
                   ) : null}
+                  {RUN_PAYROLL_SIDE_EARNINGS.map(({ key, label }) => (
+                    // Payable lines kept on the row (row.incentive / prBonus / reimbursement) and inside Gross as before.
+                    <FieldChip
+                      key={key}
+                      label={label}
+                      readOnly={readOnly}
+                      value={roundMoney(Number(row[key] ?? 0) || 0)}
+                      onChange={(n) => onUpdate(row.employeeUserId, key, n)}
+                    />
+                  ))}
                   {customEarningFields
                     .filter((f) => isCustomEarningVisibleOnRow(f.fieldKey, customFieldAmount(g, row.govRecalc, f.fieldKey, "earnings")))
                     .map((f) => (
@@ -794,10 +788,13 @@ function GovernmentEmployeeDetail({
                       readOnly={readOnly}
                       value={d(g, key)}
                       overrideHint={
-                        key === "quarterRent" && (row.govRecalc as { quarterRentManualOverride?: boolean } | null | undefined)?.quarterRentManualOverride
-                          ? "Typed override"
-                          : undefined
+                        showMasterOverrides
+                          ? overrideHint(key)
+                          : key === "quarterRent" && (row.govRecalc as { quarterRentManualOverride?: boolean } | null | undefined)?.quarterRentManualOverride
+                            ? "Typed override"
+                            : undefined
                       }
+                      onClearOverride={showMasterOverrides ? clearOverride(key) : undefined}
                       onChange={(n) => onUpdate(row.employeeUserId, `govDeduction_${key}`, n)}
                     />
                     ),
@@ -843,6 +840,7 @@ export function GovernmentRunPreviewTable({
   customDeductionFields = [],
   payrollFieldDefs = [],
   preserveSavedFields = false,
+  showMasterOverrides = false,
   onUpdate,
   leaveBusy,
   onLeaveShown,
@@ -916,6 +914,7 @@ export function GovernmentRunPreviewTable({
               customDeductionFields={customDeductionFields}
               payrollFieldDefs={payrollFieldDefs}
               preserveSavedFields={preserveSavedFields}
+              showMasterOverrides={showMasterOverrides}
               onUpdate={onUpdate}
               leaveBusy={leaveBusy}
               onLeaveShown={onLeaveShown}

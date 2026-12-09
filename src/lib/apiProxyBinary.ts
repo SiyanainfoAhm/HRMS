@@ -41,7 +41,9 @@ export async function proxyBinaryToLaravel(
   const queryString = url.searchParams.toString();
   const targetUrl = `${getApiBaseUrl()}${laravelPath}${queryString ? `?${queryString}` : ""}`;
 
-  const headers: Record<string, string> = {};
+  // Errors (e.g. "no data for this month") come back as JSON with a readable message instead of
+  // Laravel's HTML error page. A successful file download is not affected by this header.
+  const headers: Record<string, string> = { Accept: "application/json" };
   const authHeader = request.headers.get("authorization");
   if (authHeader) {
     headers["Authorization"] = authHeader;

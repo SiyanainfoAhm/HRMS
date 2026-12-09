@@ -21,6 +21,8 @@ export type PayrollFieldDefinition = {
   showInPayrollMaster: boolean;
   showInRunPayroll: boolean;
   showInSalarySlip: boolean;
+  /** Settings > Payroll Fields > "Show in Excel exports" (absent = ticked): Preview Excel, Extract, Paybill and Division-Wise honour it. */
+  showInExcelExports?: boolean;
   includeInTotalEarnings: boolean;
   includeInTotalDeductions: boolean;
   isSystem: boolean;
@@ -86,6 +88,11 @@ export const FIELD_TYPES = [
   { value: "date", label: "Date" },
   { value: "dropdown", label: "Dropdown" },
 ];
+
+/** Earnings and Deductions fields hold amounts, so a Dropdown (list of text choices) is not offered for them. */
+export function fieldTypesForGroup(group: string): typeof FIELD_TYPES {
+  return group === "earnings" || group === "deductions" ? FIELD_TYPES.filter((t) => t.value !== "dropdown") : FIELD_TYPES;
+}
 
 export const CALCULATION_TYPES = [
   { value: "manual_entry", label: "Manual Entry" },
@@ -178,15 +185,11 @@ function fieldMatchesRunGroup(field: PayrollFieldDefinition, group: "earnings" |
 }
 
 /**
- * Numeric Statutory and Deduction fields are employee contributions or
- * recoveries. They always reduce take-home pay, including fields created
- * before the automatic include-in-total flag was introduced.
+ * Numeric Statutory fields (GPF ...) are contributions that always reduce take-home pay. A Deductions field follows its own
+ * "Include in total deductions" tick, exactly like an earning follows "Include in total earnings".
  */
 function isNumericPayrollDeduction(field: PayrollFieldDefinition): boolean {
-  return (
-    (field.fieldGroup === "statutory" || field.fieldGroup === "deductions") &&
-    field.fieldType === "number"
-  );
+  return field.fieldGroup === "statutory" && field.fieldType === "number";
 }
 
 /** Include saved custom field values in run preview when payroll was already generated. */

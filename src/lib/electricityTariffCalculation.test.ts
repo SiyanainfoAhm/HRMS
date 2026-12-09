@@ -76,17 +76,21 @@ for (const [units, expected] of boundaries) {
   assertEq(bill.total, 4870, "final deduction: 4,869.91 rounded once to the whole rupee");
 }
 
-// Zero units still applies fixed charges when applicable
+// Zero units → zero bill: no Sthir Aakar, fuel or duty without consumption
 {
   const bill = calculateElectricityBill({ units: 0, tariff: legacyFlatFuelTariff, applicable: true });
-  assertClose(bill.sthirAakar, 130, "0u sthir");
-  assertClose(bill.fuelCharge, 200.7, "0u fuel");
+  assertEq(bill.sthirAakar, 0, "0u sthir");
+  assertEq(bill.fuelCharge, 0, "0u fuel");
   assertEq(bill.consumptionCharge, 0, "0u consumption");
   assertEq(bill.vahanAakar, 0, "0u vahan");
-  assertClose(bill.subtotal, 330.7, "0u subtotal");
-  assertClose(bill.dutyAmount, 52.91, "0u duty");
-  assertEq(bill.total, Math.round(bill.totalExact), "0u: the final deduction is the exact bill rounded once to the rupee");
-  assert(bill.total > 0, "0 units is not zero bill when applicable");
+  assertEq(bill.subtotal, 0, "0u subtotal");
+  assertEq(bill.dutyAmount, 0, "0u duty");
+  assertEq(bill.total, 0, "0 units is a zero bill");
+  const one = calculateElectricityBill({ units: 1, tariff: legacyFlatFuelTariff, applicable: true });
+  assertClose(one.sthirAakar, 130, "1u: fixed charge applies from the first unit");
+  assert(one.total > 130, "1u bill includes fixed charge");
+  const flat = calculateElectricityBill({ units: 0, tariff, mode: "manual_fixed", fixedAmount: 49 });
+  assertEq(flat.total, 49, "Master flat amount with no units is unchanged");
 }
 
 // Not applicable → 0

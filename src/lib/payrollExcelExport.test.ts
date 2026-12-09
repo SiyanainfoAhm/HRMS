@@ -22,7 +22,7 @@ const stored = {
   leave_remarks: "Payroll period leave", veh_charge_amount: 132,
   other_deduction_amount: 133, total_deductions: 134, net_salary: -17,
   days_in_month: 31, eol_days: 1, hpl_days: 2, eol_basis_amount: 100, hpl_basis_amount: 100, pt_amount: 135,
-  custom_earnings: { telephone_allowance: 136 }, custom_deductions: { gpf: 137 },
+  custom_earnings: {}, custom_deductions: { gpf: 137 },
   has_quarter: true, quarter_name: "Q-1", quarter_type: "Type-A", quarter_rent_amount: 138,
 };
 
@@ -93,7 +93,7 @@ if (sheetHeaders.includes("PAN")) throw new Error("Text statutory fields must no
 const expected: Record<string, string | number> = {
   AccountNumber: "00123", EmployeeName: "Employee One", PayLevel: 9, PayDays: 29,
   Basic: 100, DA: 101, Transport: 104, HRA: 102, Medical: 103, EWA: 106, "N. All.": 107,
-  Uniform: 110, Education: 111, TelephoneAllowance: 136, "DA Arrears": 112, "TR Arrears": 113,
+  Uniform: 110, Education: 111, "DA Arrears": 112, "TR Arrears": 113,
   "Encash.": 115, EncashmentDA: 116, "Gross Arrears": 114, GrossTotal: 117,
   "Inc. tax": 118, "Professional Tax": 135, LIC: 119, CPF: 120, "DA CPF": 121, VPF: 122, "PF Loan": 123,
   "Post off.": 124, "Cr. society": 125, Electricity: 127, Water: 128, Mess: 129, "Bank Recovery": 130,

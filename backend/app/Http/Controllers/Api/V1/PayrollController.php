@@ -437,7 +437,7 @@ class PayrollController extends Controller
             HrmsPayslip::query()->where('payroll_period_id', $existingPeriod->id)->exists()
             || HrmsGovernmentMonthlyPayroll::query()->where('payroll_period_id', $existingPeriod->id)->exists()
         );
-        $employeeUserIds = $this->collectPayrollEmployeeUserIds($companyId, ! $isGeneratedPayrollPeriod);
+        $employeeUserIds = $this->collectPayrollEmployeeUserIds($companyId, ! $isGeneratedPayrollPeriod, $periodStart);
 
         $usersById = HrmsUser::whereIn('id', $employeeUserIds)->get()->keyBy('id');
         $employeesByUserId = HrmsEmployee::whereIn('user_id', $employeeUserIds)
@@ -565,6 +565,7 @@ class PayrollController extends Controller
                 'payrollMode' => $payrollMode,
                 'governmentPayLevel' => $payLevel,
                 'dateOfJoining' => $dateOfJoining,
+                'dateOfLeaving' => $dateOfLeaving,
                 'payDays' => $payCalc['payDays'],
                 'rawPayDays' => $payCalc['rawPayDays'],
                 'unpaidLeaveDays' => $payCalc['unpaidLeaveDays'],
@@ -1056,6 +1057,8 @@ class PayrollController extends Controller
             ->where('company_id', $user->company_id)->first()?->payrollPeriod;
         if ($period) {
             app(\App\Services\PayrollRunRevisionService::class)->capture($period, (string) $user->id, 'amended', (string) $reason);
+            // A month generated with a finalise snapshot keeps it equal to the amended (approved) figures.
+            app(\App\Services\PayrollFinalisedSnapshotService::class)->refreshIfPresent($period, (string) $user->id, 'amended');
         }
 
         return response()->json([
@@ -1107,6 +1110,8 @@ class PayrollController extends Controller
             ->where('company_id', $user->company_id)->first()?->payrollPeriod;
         if ($period) {
             app(\App\Services\PayrollRunRevisionService::class)->capture($period, (string) $user->id, 'amended', (string) $reason);
+            // A month generated with a finalise snapshot keeps it equal to the amended (approved) figures.
+            app(\App\Services\PayrollFinalisedSnapshotService::class)->refreshIfPresent($period, (string) $user->id, 'amended');
         }
 
         return response()->json([
@@ -1383,7 +1388,7 @@ class PayrollController extends Controller
 
         $generated = 0;
         $createdByEmployeeId = $this->employeeRecordIdForUser($user->id, $user->company_id);
-        $masterEmployeeIds = array_flip($this->collectPayrollEmployeeUserIds((string) $user->company_id));
+        $masterEmployeeIds = array_flip($this->collectPayrollEmployeeUserIds((string) $user->company_id, true, $periodStart));
         $monthlyPayrollIdsByEmployee = [];
         $arrearLineIdsByEmployee = [];
         $payrollConfig = $this->fieldService->getPayrollConfig((string) $user->company_id);
@@ -1710,6 +1715,15 @@ class PayrollController extends Controller
             $completeMissing ? 'complete_missing' : 'generated',
             $completeMissing ? 'Completed missing payslips from saved payroll snapshots.' : 'Payroll generated.',
         );
+        // Finalise snapshot: every employee's complete salary + the one-month overrides used. Only months generated
+        // from now on get one; completing missing payslips of such a month refreshes it.
+        $snapshots = app(\App\Services\PayrollFinalisedSnapshotService::class);
+        $overridesUsed = \App\Services\PayrollFinalisedSnapshotService::overridesFromRunRows($normalizedRows);
+        if ($completeMissing) {
+            $snapshots->refreshIfPresent($period, (string) $user->id, 'complete_missing', $overridesUsed);
+        } else {
+            $snapshots->capture($period, (string) $user->id, 'generated', $overridesUsed);
+        }
 
         return response()->json([
             'ok' => true,
@@ -2058,12 +2072,29 @@ class PayrollController extends Controller
             ? round(((float) ($gov->hra_actual ?? 0) / $grossBasic) * 100, 2)
             : 30.0;
         $payLevel = max(1, (int) ($gov->pay_level ?? $user?->government_pay_level ?? 1));
+        // Bank details, same order as the payslip view: the account saved on the payslip at Generate, else the current
+        // Payroll Master, else the employee's own saved details. Without these a generated month's Bank Letter found no
+        // account for anyone and every format refused to download.
+        // When the current Master has no account (or none is open), the Master this month was generated from is used.
+        $currentMaster = $this->currentMasterForEmployee((string) $gov->company_id, (string) $gov->employee_user_id);
+        $runMaster = $gov->payroll_master_id && (string) $gov->payroll_master_id !== (string) $currentMaster?->id
+            ? HrmsPayrollMaster::query()->find($gov->payroll_master_id)
+            : null;
+        $bankCurrent = $user ? $this->bankDetailsForPayslip($currentMaster, $user) : ['bank_name' => null, 'bank_account_number' => null, 'bank_ifsc' => null];
+        $bank = [
+            'bank_name' => $this->firstNonEmptyString($currentMaster?->bank_name, $runMaster?->bank_name, $bankCurrent['bank_name']),
+            'bank_account_number' => $this->firstNonEmptyString($currentMaster?->bank_account_number, $runMaster?->bank_account_number, $bankCurrent['bank_account_number']),
+            'bank_ifsc' => $this->firstNonEmptyString($currentMaster?->bank_ifsc, $runMaster?->bank_ifsc, $bankCurrent['bank_ifsc']),
+        ];
 
         return [
             'employeeUserId' => $gov->employee_user_id,
             'employeeName' => $user?->name,
             'employeeEmail' => $user?->email ?? '',
             'employeeCode' => $employee?->employee_code ?? $user?->employee_code,
+            'bankName' => $this->firstNonEmptyString($payslip?->bank_name, $bank['bank_name']),
+            'bankAccountNumber' => $this->firstNonEmptyString($payslip?->bank_account_number, $bank['bank_account_number']),
+            'bankIfsc' => $this->firstNonEmptyString($payslip?->bank_ifsc, $bank['bank_ifsc']),
             'department' => $employee?->department?->name,
             'division' => $employee?->division?->name,
             'departmentId' => $employee?->department_id,
@@ -2100,6 +2131,9 @@ class PayrollController extends Controller
                 'payLevel' => $payLevel,
                 'hplDays' => (int) ($gov->hpl_days ?? 0),
                 'eolDays' => (int) ($gov->eol_days ?? 0),
+                // The lines this row was saved with, so an audit-mode edit recalculates leave from them rather than
+                // from the single-month hplDays / eolDays (which cannot hold lines in more than one month).
+                ...(($savedLeaveLines = $this->savedLeaveLines($gov)) !== null ? ['leaveLines' => $savedLeaveLines] : []),
                 'leaveRemarks' => $this->normalizeLeaveRemarksSafe($gov->leave_remarks ?? null),
                 'electricityUnitsConsumed' => (float) ($gov->electricity_units_consumed ?? 0),
                 'nightHours' => (float) ($gov->night_hours ?? 0),
@@ -2265,7 +2299,7 @@ class PayrollController extends Controller
             'hplBasisAmount' => $num($gov->hpl_basis_amount ?? 0),
             'eolAdjustment' => isset($gov->eol_adjustment) ? $num($gov->eol_adjustment) : null,
             'hplAdjustment' => isset($gov->hpl_adjustment) ? $num($gov->hpl_adjustment) : null,
-            'leaveLines' => is_array($gov->leave_lines ?? null) ? $gov->leave_lines : (is_string($gov->leave_lines ?? null) ? json_decode($gov->leave_lines, true) : null),
+            'leaveLines' => $this->savedLeaveLines($gov),
             'electricityUnitsConsumed' => $num($gov->electricity_units_consumed ?? 0),
             'electricityUnitRate' => $num($gov->electricity_unit_rate ?? 0),
             'electricityTariffId' => $gov->electricity_tariff_id ?? null,
@@ -2334,6 +2368,28 @@ class PayrollController extends Controller
     }
 
     /** Read-path normalize: never throw on existing DB values. */
+    /**
+     * The leave lines stored on a generated row, or null when there are none to trust: the column is empty, or it holds
+     * an empty list while the row has HPL / EOL days. The second case is a row amended before amendments saved leave
+     * lines (it kept the original run's empty list); null lets the screen build the line from hplDays / eolDays instead
+     * of showing "No leave this month" for leave that was deducted.
+     *
+     * @return list<array<string, mixed>>|null
+     */
+    private function savedLeaveLines(HrmsGovernmentMonthlyPayroll $gov): ?array
+    {
+        $raw = $gov->leave_lines ?? null;
+        $lines = is_array($raw) ? $raw : (is_string($raw) ? json_decode($raw, true) : null);
+        if (! is_array($lines)) {
+            return null;
+        }
+        if ($lines === [] && ((int) ($gov->hpl_days ?? 0) > 0 || (int) ($gov->eol_days ?? 0) > 0)) {
+            return null;
+        }
+
+        return array_values($lines);
+    }
+
     private function normalizeLeaveRemarksSafe(mixed $value): ?string
     {
         try {
@@ -2668,14 +2724,29 @@ class PayrollController extends Controller
      *
      * @return list<string>
      */
-    private function collectPayrollEmployeeUserIds(string $companyId, bool $activeOnly = true): array
+    private function collectPayrollEmployeeUserIds(string $companyId, bool $activeOnly = true, ?string $periodStart = null): array
     {
         $query = HrmsPayrollMaster::query()
             ->where('company_id', $companyId)
             ->whereNull('effective_to');
 
         if ($activeOnly) {
-            $query->where('status', 'active');
+            // An employee deactivated (or retired / resigned / deceased) with a deactivation (leaving) date stays in the payroll of every month up to and
+            // including that date's month; computePayDaysForPeriod() pays them only up to that day.
+            $query->where(function ($q) use ($periodStart) {
+                $q->where('status', 'active');
+                if ($periodStart !== null) {
+                    $q->orWhere(function ($leaving) use ($periodStart) {
+                        // Any non-active status (inactive, retired, deceased, resigned) with a leaving date.
+                        $leaving->where('status', '<>', 'active')->whereExists(function ($u) use ($periodStart) {
+                            $u->select(DB::raw(1))->from('cirt_users')
+                                ->whereColumn('cirt_users.id', DB::raw('COALESCE(cirt_payroll_master.employee_user_id, cirt_payroll_master.user_id)'))
+                                ->whereNotNull('cirt_users.date_of_leaving')
+                                ->whereDate('cirt_users.date_of_leaving', '>=', $periodStart);
+                        });
+                    });
+                }
+            });
         }
 
         return $query

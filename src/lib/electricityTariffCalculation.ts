@@ -258,6 +258,24 @@ function computeTariffBreakdown(
   fixedAmount: number | undefined,
 ): Omit<ElectricityBillBreakdown, "units" | "applicable" | "mode" | "manualOverride" | "manualAmount"> {
   if (tariff && Array.isArray(tariff.slabs) && tariff.slabs.length > 0) {
+    // No consumption recorded → no bill. The fixed charge (Sthir Aakar), flat
+    // fuel charge and duty apply only when units are consumed (CIRT rule, Dec 2026).
+    if (!(units > 0)) {
+      return {
+        tariffId: tariff.id ?? null,
+        sthirAakar: 0,
+        consumptionCharge: 0,
+        vahanAakar: 0,
+        fuelCharge: 0,
+        subtotal: 0,
+        dutyPercentage: Math.max(0, Number(tariff.dutyPercentage) || 0),
+        dutyAmount: 0,
+        totalExact: 0,
+        total: 0,
+        slabPortions: [],
+        fuelSlabPortions: [],
+      };
+    }
     const sthirAakar = roundMoney2(Number(tariff.sthirAakar) || 0);
     // New tariffs calculate fuel progressively by unit slab. Keep the former
     // flat field only for historical tariffs that have no slab fuel rates.

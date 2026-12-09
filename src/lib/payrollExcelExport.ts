@@ -33,7 +33,6 @@ const PAYROLL_EXCEL_LEGACY_HEADER = [
   "NightAllowanceEligible",
   "UniformAllowance",
   "EducationAllowance",
-  "TelephoneAllowance",
   "DAArrears",
   "TransportArrears",
   "GrossArrears",
@@ -112,7 +111,6 @@ const PAYROLL_EXCEL_LEGACY_GROUPS: Record<(typeof PAYROLL_EXCEL_LEGACY_HEADER)[n
   "NightAllowanceEligible": "info",
   "UniformAllowance": "earning",
   "EducationAllowance": "earning",
-  "TelephoneAllowance": "earning",
   "DAArrears": "earning",
   "TransportArrears": "earning",
   "GrossArrears": "earning",
@@ -181,19 +179,19 @@ const LEGACY_KEY_BY_LINE: Record<string, string> = {
   other: "OtherDeduction", cpfArrear: "CPF Arr",
 };
 
-type ExportColumn = { header: string; legacyKey: string; group: PayrollExcelGroup };
-const lineColumn = (l: RunPayrollLine, group: PayrollExcelGroup): ExportColumn => ({ header: l.label, legacyKey: LEGACY_KEY_BY_LINE[l.key] ?? l.key, group });
+type ExportColumn = { header: string; legacyKey: string; group: PayrollExcelGroup; /** Payroll Fields key, for "Show in Excel exports". */ fieldKey?: string };
+const lineColumn = (l: RunPayrollLine, group: PayrollExcelGroup): ExportColumn => ({ header: l.label, legacyKey: LEGACY_KEY_BY_LINE[l.key] ?? l.key, group, fieldKey: l.fieldKey });
 
 /**
  * The exported fixed columns, in order, built from the Run Payroll field list (lib/runPayrollFields): identity, the
  * earnings lines (screen order and labels, CPF Arr right after Gross Arrears), the deduction lines, then the totals and the Net Arrears memo.
- * Telephone Allowance and GPF are configurable fields with a fixed place; Incentive / PR Bonus / Reimbursement are the
+ * GPF is a configurable field with a fixed place; Incentive / PR Bonus / Reimbursement are the
  * side-panel earnings of the screen; EncashmentDA is a retired line that is only emitted while a row still carries it.
  * Nothing that is not on Run Payroll (CTC, TDS, PF/ESIC, night-allowance internals, a second Quarter Rent
  * or second Net column, ...) is exported.
  */
 const EXPORT_COLUMNS: readonly ExportColumn[] = (() => {
-  const col = (header: string, group: PayrollExcelGroup, legacyKey = header): ExportColumn => ({ header, legacyKey, group });
+  const col = (header: string, group: PayrollExcelGroup, legacyKey = header, fieldKey?: string): ExportColumn => ({ header, legacyKey, group, fieldKey });
   const out: ExportColumn[] = [
     col("AccountNumber", "identity"), col("EmployeeName", "identity"), col("Division", "identity"), col("Department", "identity"),
     col("Designation", "identity"), col("PayLevel", "identity"), col("PayDays", "info"),
@@ -201,14 +199,13 @@ const EXPORT_COLUMNS: readonly ExportColumn[] = (() => {
   for (const l of RUN_PAYROLL_EARNING_LINES) {
     if (l.memo) continue;
     out.push(lineColumn(l, "earning"));
-    if (l.key === "educationAllowancePaid") out.push(col("TelephoneAllowance", "earning"));
     if (l.key === "encashmentPaid") out.push(col("EncashmentDA", "earning"));
     // CPF Arr sits with the arrears (DA, TR, Gross, CPF Arr, Net): a memo whose amount is the DA CPF deduction, not a deduction column.
     if (l.key === "grossArrear") out.push(lineColumn(RUN_PAYROLL_CPF_ARREAR_LINE, "info"));
   }
   out.push(col("Incentive", "earning"), col("PRBonus", "earning"), col("Reimbursement", "earning"), col("GrossTotal", "total_earnings"));
   for (const l of RUN_PAYROLL_DEDUCTION_LINES) out.push(lineColumn(l, "deduction"));
-  out.push(col("GPF", "deduction"), col("TotalDeductions", "total_deductions"), col("NetSalary", "net"));
+  out.push(col("GPF", "deduction", "GPF", "gpf"), col("TotalDeductions", "total_deductions"), col("NetSalary", "net"));
   for (const l of RUN_PAYROLL_EARNING_LINES) if (l.memo) out.push(lineColumn(l, "info"));
   return out;
 })();
@@ -354,12 +351,12 @@ function titleFromFieldKey(key: string): string {
 
 // These are configurable employee-level values, but have a fixed accounting
 // classification in every payroll export. Keeping them out of the generic
-// dynamic tail prevents a second GPF/Telephone column.
-const CANONICAL_CUSTOM_EXPORT_KEYS = new Set(["telephone_allowance", "gpf"]);
+// dynamic tail prevents a second GPF column.
+const CANONICAL_CUSTOM_EXPORT_KEYS = new Set(["gpf"]);
 const FIXED_PAYROLL_EXPORT_KEYS = new Set([
   "gross_basic", "basic", "da", "transport", "hra", "medical",
   "extra_work_allowance", "night_allowance", "uniform_allowance", "education_allowance",
-  "telephone_allowance", "encashment", "da_arrears", "transport_arrears", "gross_arrears",
+  "encashment", "da_arrears", "transport_arrears", "gross_arrears",
   "income_tax", "professional_tax", "lic", "cpf", "da_cpf", "gpf", "vpf", "post_office",
   "credit_society", "electricity", "water", "mess", "loan_recovery", "welfare", "hpl", "eol",
   "quarter_rent", "other_deduction",
@@ -376,7 +373,7 @@ function uniqueExcelLabel(rawLabel: string, cols: DynamicPayrollExcelColumn[]): 
   // A blank or numeric label (e.g. "0") must never become a header: see exportHeaderGuard.
   const trimmed = String(rawLabel ?? "").trim();
   const label = trimmed === "" || Number.isFinite(Number(trimmed)) ? "Custom Field" : trimmed;
-  const taken = new Set([...PAYROLL_EXCEL_HEADER, ...cols.map((c) => c.label)].map((h) => String(h).toLowerCase()));
+  const taken = new Set([...PAYROLL_EXCEL_HEADER, OTHER_EARNINGS_HEADER, OTHER_DEDUCTIONS_HEADER, ...cols.map((c) => c.label)].map((h) => String(h).toLowerCase()));
   return taken.has(label.toLowerCase()) ? `${label} (Custom)` : label;
 }
 
@@ -466,6 +463,121 @@ export function payrollExcelHeaderGroups(
   return buildPayrollExcelHeaders(dynamicCols, omit).map((h) => PAYROLL_EXCEL_GROUPS[h] ?? byLabel.get(h) ?? "info");
 }
 
+// ---------------------------------------------------------------- "Show in Excel exports"
+
+/** Catch-all columns that carry the amounts of earnings / deductions left out of an export, so the columns still add up to the totals. */
+export const OTHER_EARNINGS_HEADER = "Other Earnings";
+export const OTHER_DEDUCTIONS_HEADER = "Other Deductions";
+PAYROLL_EXCEL_GROUPS[OTHER_EARNINGS_HEADER] = "earning";
+PAYROLL_EXCEL_GROUPS[OTHER_DEDUCTIONS_HEADER] = "deduction";
+
+type VisibilityField = {
+  fieldKey?: string | null;
+  field_key?: string | null;
+  showInExcelExports?: boolean | null;
+  show_in_excel_exports?: boolean | null;
+};
+
+/** Field keys with "Show in Excel exports" unticked (a field without the setting counts as ticked). */
+export function hiddenExcelFieldKeys(fields: ReadonlyArray<VisibilityField> | null | undefined): Set<string> {
+  const out = new Set<string>();
+  for (const f of fields ?? []) {
+    const shown = f.showInExcelExports ?? f.show_in_excel_exports ?? true;
+    const key = String(f.fieldKey ?? f.field_key ?? "");
+    if (shown === false && key) out.add(key);
+  }
+  return out;
+}
+
+type CountedField = VisibilityField & {
+  fieldGroup?: string | null;
+  field_group?: string | null;
+  includeInTotalEarnings?: boolean | null;
+  include_in_total_earnings?: boolean | null;
+  includeInTotalDeductions?: boolean | null;
+  include_in_total_deductions?: boolean | null;
+};
+
+/** Keys of the fields that are included in Total Earnings / Total Deductions (what an export must keep adding up). */
+export function countedFieldKeys(fields: ReadonlyArray<CountedField> | null | undefined): Set<string> {
+  const out = new Set<string>();
+  for (const f of fields ?? []) {
+    const key = String(f.fieldKey ?? f.field_key ?? "");
+    const group = String(f.fieldGroup ?? f.field_group ?? "");
+    const earn = f.includeInTotalEarnings ?? f.include_in_total_earnings ?? false;
+    const ded = f.includeInTotalDeductions ?? f.include_in_total_deductions ?? false;
+    if (key && ((group === "earnings" && earn) || ((group === "deductions" || group === "statutory") && ded))) out.add(key);
+  }
+  return out;
+}
+
+/**
+ * Applies "Show in Excel exports" to an Employee Detail table (Preview Excel and the finalized export).
+ *
+ * A fixed column whose field is unticked, and an unticked custom column, are left out. What was counted in Gross / Total Deductions
+ * moves into "Other Earnings" / "Other Deductions" (placed right before GrossTotal / TotalDeductions) so every row still adds up; those two
+ * columns only appear when some row has a non-zero amount, so hiding an empty field simply removes its column. Columns that are not part of
+ * a total (the Gross Arrears / Net Arrears / CPF Arr memos) are just dropped. `rowObjects` get the Other values added in place.
+ *
+ * `countedDynamicKeys` = custom field keys that are included in the totals (a custom field outside the totals is dropped, never folded).
+ * Returns the headers to write. TDS Data and CPF / VPF never call this: their layouts are fixed.
+ */
+export function applyExcelVisibility(args: {
+  headers: readonly string[];
+  rowObjects: Array<Record<string, string | number>>;
+  dynamicCols: ReadonlyArray<DynamicPayrollExcelColumn>;
+  hiddenKeys: ReadonlySet<string>;
+  countedDynamicKeys?: ReadonlySet<string>;
+}): string[] {
+  const { headers, rowObjects, dynamicCols, countedDynamicKeys } = args;
+  if (args.hiddenKeys.size === 0) return [...headers];
+  // DA CPF is the CPF Arr amount and the CPF Arr column repeats it as a memo: one choice hides both.
+  const hiddenKeys = new Set(args.hiddenKeys);
+  if (hiddenKeys.has("cpf_arrears") || hiddenKeys.has("da_cpf")) {
+    hiddenKeys.add("cpf_arrears");
+    hiddenKeys.add("da_cpf");
+  }
+  // Memo columns repeat or aggregate other columns (Gross Arrears = DA + TR arrears, CPF Arr = DA CPF): dropping them never moves an amount.
+  const MEMO_LEGACY_KEYS = new Set(["GrossArrears", "Net Arrears", "CPF Arr"]);
+  const kindOf = new Map<string, "earning" | "deduction" | "drop">();
+  for (const c of EXPORT_COLUMNS) {
+    if (!c.fieldKey || !hiddenKeys.has(c.fieldKey)) continue;
+    kindOf.set(c.header, MEMO_LEGACY_KEYS.has(c.legacyKey) ? "drop" : c.group === "earning" ? "earning" : c.group === "deduction" ? "deduction" : "drop");
+  }
+  for (const d of dynamicCols) {
+    const fieldKey = d.key.startsWith("dyn_") ? d.key.slice(4) : d.key;
+    if (!hiddenKeys.has(fieldKey)) continue;
+    const counted = countedDynamicKeys ? countedDynamicKeys.has(fieldKey) : true;
+    kindOf.set(d.label, !counted ? "drop" : d.group === "earnings" ? "earning" : "deduction");
+  }
+  const hiddenHere = headers.filter((h) => kindOf.has(h));
+  if (hiddenHere.length === 0) return [...headers];
+
+  let anyOtherEarnings = false;
+  let anyOtherDeductions = false;
+  for (const row of rowObjects) {
+    let e = 0;
+    let d = 0;
+    for (const h of hiddenHere) {
+      const v = Number(row[h]) || 0;
+      if (kindOf.get(h) === "earning") e += v;
+      else if (kindOf.get(h) === "deduction") d += v;
+    }
+    row[OTHER_EARNINGS_HEADER] = roundMoney(e);
+    row[OTHER_DEDUCTIONS_HEADER] = roundMoney(d);
+    if (Math.abs(e) > 0.004) anyOtherEarnings = true;
+    if (Math.abs(d) > 0.004) anyOtherDeductions = true;
+  }
+  const out: string[] = [];
+  for (const h of headers) {
+    if (h === "GrossTotal" && anyOtherEarnings) out.push(OTHER_EARNINGS_HEADER);
+    if (h === "TotalDeductions" && anyOtherDeductions) out.push(OTHER_DEDUCTIONS_HEADER);
+    if (!kindOf.has(h)) out.push(h);
+  }
+
+  return out;
+}
+
 function dynamicValuesFromGov(
   gov: GovernmentMonthlyRow | null | undefined,
   dynamicCols: DynamicPayrollExcelColumn[],
@@ -537,7 +649,6 @@ function govFromComputed(
     NightAllowanceEligible: c.nightAllowanceEligible === false ? "No" : "Yes",
     UniformAllowance: c.uniformAllowancePaid,
     EducationAllowance: c.educationAllowancePaid,
-    TelephoneAllowance: customAmount(c.customEarnings, "telephone_allowance"),
     DAArrears: c.daArrearsPaid,
     TransportArrears: c.transportArrearsPaid,
     GrossArrears: n((c as unknown as Record<string, unknown>).grossArrear),
@@ -614,7 +725,6 @@ function govFromDbRow(
     NightAllowanceEligible: r.night_allowance_eligible === false ? "No" : "Yes",
     UniformAllowance: n(r.uniform_allowance_paid),
     EducationAllowance: n(r.education_allowance_paid),
-    TelephoneAllowance: customAmount(r.custom_earnings, "telephone_allowance"),
     DAArrears: n(r.da_arrears_paid),
     TransportArrears: n(r.transport_arrears_paid),
     GrossArrears: n(r.gross_arrear),
@@ -720,7 +830,6 @@ function buildLegacyPayrollExcelRow(
     NightAllowanceEligible: "Yes",
     UniformAllowance: 0,
     EducationAllowance: 0,
-    TelephoneAllowance: 0,
     DAArrears: 0,
     TransportArrears: 0,
     GrossArrears: 0,

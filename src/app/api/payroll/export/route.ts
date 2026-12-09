@@ -9,6 +9,9 @@ import {
   collectDynamicPayrollExcelColumns,
   retiredEmptyExcelColumns,
   payrollExcelAmountColumnIndices,
+  applyExcelVisibility,
+  countedFieldKeys,
+  hiddenExcelFieldKeys,
   type GovernmentMonthlyRow,
 } from "@/lib/payrollExcelExport";
 import {
@@ -374,6 +377,12 @@ export async function GET(request: NextRequest) {
     is_active?: boolean;
     showInRunPayroll?: boolean;
     show_in_run_payroll?: boolean;
+    showInExcelExports?: boolean;
+    show_in_excel_exports?: boolean;
+    includeInTotalEarnings?: boolean;
+    include_in_total_earnings?: boolean;
+    includeInTotalDeductions?: boolean;
+    include_in_total_deductions?: boolean;
   }>;
   const exportablePayrollFields = payrollFields.filter((f) =>
     (f.isActive ?? f.is_active ?? true) &&
@@ -395,7 +404,7 @@ export async function GET(request: NextRequest) {
     ]),
   );
   const dynamicCols = collectDynamicPayrollExcelColumns(govList, fieldLabelByKey, exportableKeys, fieldGroupByKey);
-  const excelHeaders = buildPayrollExcelHeaders(dynamicCols, retiredEmptyExcelColumns(govList));
+  const fullExcelHeaders = buildPayrollExcelHeaders(dynamicCols, retiredEmptyExcelColumns(govList));
 
   const periodStart = String(payload.period?.periodStart ?? payload.period?.period_start ?? "");
   const payrollStatus: "Finalized" | "Draft" = Boolean(payload.period?.isLocked ?? payload.period?.is_locked) ? "Finalized" : "Draft";
@@ -417,6 +426,15 @@ export async function GET(request: NextRequest) {
       dynamicCols,
       userById.get(uid),
     ) as Record<string, string | number>;
+  });
+
+  // Settings > Payroll Fields > "Show in Excel exports": unticked fields leave Employee Detail (their amounts go to Other Earnings / Other Deductions).
+  const excelHeaders = applyExcelVisibility({
+    headers: fullExcelHeaders,
+    rowObjects,
+    dynamicCols,
+    hiddenKeys: hiddenExcelFieldKeys(payrollFields),
+    countedDynamicKeys: countedFieldKeys(payrollFields),
   });
 
   const summaryRows: PayrollRunExportRow[] = payslips.map((p) => {
@@ -468,6 +486,7 @@ export async function GET(request: NextRequest) {
       divisionName,
       departmentName,
       designationName,
+      payrollFields,
     }),
     "Monthly Summary",
   );

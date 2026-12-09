@@ -103,6 +103,7 @@ class PayrollDraftService
         array $employeeRows,
         ?int $expectedVersion = null,
         bool $replaceAllEmployees = true,
+        array $masterBaselines = [],
     ): array {
         $this->assertPeriod($year, $month);
 
@@ -111,6 +112,7 @@ class PayrollDraftService
                 'period' => ['This payroll month is already finalized. Drafts cannot be saved.'],
             ]);
         }
+        $masterBaselines = $this->normalizeMasterBaselines($masterBaselines);
 
         if ($employeeRows === []) {
             throw ValidationException::withMessages([
@@ -126,6 +128,7 @@ class PayrollDraftService
             $employeeRows,
             $expectedVersion,
             $replaceAllEmployees,
+            $masterBaselines,
         ) {
             $draft = HrmsPayrollDraft::query()
                 ->where('company_id', $companyId)
@@ -307,6 +310,18 @@ class PayrollDraftService
                     ->where('payroll_draft_id', $draft->id)
                     ->whereNotIn('employee_user_id', $seenUserIds)
                     ->delete();
+            }
+
+            // The master values every employee's row was calculated from at this save (sent by the screen for all
+            // employees). Only the baseline columns are written; the row, its version and its audit are untouched.
+            if ($masterBaselines !== []) {
+                $baselineAt = now();
+                foreach ($masterBaselines as $baselineUserId => $baseline) {
+                    HrmsPayrollDraftEmployee::query()
+                        ->where('payroll_draft_id', $draft->id)
+                        ->where('employee_user_id', $baselineUserId)
+                        ->update(['master_baseline' => json_encode($baseline, JSON_THROW_ON_ERROR), 'master_baseline_at' => $baselineAt]);
+                }
             }
 
             $expectedCount = count($employeeRows);
@@ -535,6 +550,56 @@ class PayrollDraftService
         }
     }
 
+    /** One-month overrides of master values a draft can hold (mirror of payrollDraftMasterSync.ts). */
+    public const MASTER_OVERRIDE_KEYS = ['grossBasic', 'daPaid', 'hraPaid', 'medicalPaid', 'transportPaid', 'cpf', 'pt', 'incomeTax', 'water', 'quarterRent'];
+
+    public const CLEAR_MASTER_OVERRIDE_PREFIX = 'clearMasterOverride_';
+
+    /** Baseline keys stored per draft employee for the "master changed" banner. */
+    private const MASTER_BASELINE_KEYS = ['grossBasic', 'daPercent', 'hraPercent', 'medicalFixed', 'transport', 'pt', 'incomeTax', 'water', 'quarterRent', 'cpf', 'totalDeductions', 'netPay'];
+
+    /** `govEarning_basicPaid` -> grossBasic, `govDeduction_water` -> water, ...; null for any other field. */
+    public static function masterOverrideKeyForField(string $field): ?string
+    {
+        if (str_starts_with($field, 'govEarning_')) {
+            $key = substr($field, strlen('govEarning_'));
+            if ($key === 'basicPaid') return 'grossBasic';
+
+            return in_array($key, ['daPaid', 'hraPaid', 'medicalPaid', 'transportPaid'], true) ? $key : null;
+        }
+        if (str_starts_with($field, 'govDeduction_')) {
+            $key = substr($field, strlen('govDeduction_'));
+
+            return in_array($key, ['cpf', 'pt', 'incomeTax', 'water', 'quarterRent'], true) ? $key : null;
+        }
+
+        return null;
+    }
+
+    /**
+     * employeeUserId => baseline, numbers only, camelCase keys (the request proxy sends them snake_case).
+     *
+     * @param array<mixed> $raw
+     * @return array<string, array<string, float>>
+     */
+    private function normalizeMasterBaselines(array $raw): array
+    {
+        $out = [];
+        foreach ($raw as $uid => $values) {
+            if (! is_string($uid) || ! preg_match('/^[0-9a-fA-F-]{8,64}$/', $uid) || ! is_array($values)) continue;
+            $baseline = [];
+            foreach (self::MASTER_BASELINE_KEYS as $key) {
+                $snake = strtolower((string) preg_replace('/(?<!^)[A-Z]/', '_$0', $key));
+                $value = $values[$key] ?? $values[$snake] ?? null;
+                if (! is_numeric($value)) continue 2;
+                $baseline[$key] = round((float) $value, 2);
+            }
+            $out[$uid] = $baseline;
+        }
+
+        return $out;
+    }
+
     private function num(mixed $v): ?float
     {
         if ($v === null || $v === '') {
@@ -579,12 +644,12 @@ class PayrollDraftService
         foreach (['deductions', 'customEarnings', 'custom_earnings', 'customDeductions', 'custom_deductions'] as $bag) {
             if (is_array($gm[$bag] ?? null)) $gm[$bag] = $this->roundNumericBag($gm[$bag]);
         }
-        // The one arrears chain: Gross Arrears = DA + TR, Net Arrears = Gross - CPF Arr (a stored value is replaced).
-        $chain = \App\Support\PayrollTotals::arrearChain(
-            $gm['daArrearsPaid'] ?? $gm['da_arrears_paid'] ?? 0,
-            $gm['transportArrearsPaid'] ?? $gm['transport_arrears_paid'] ?? 0,
-            $gm['cpfArrear'] ?? $gm['cpf_arrear'] ?? 0,
-        );
+        // The one arrears chain: Gross Arrears = DA + TR, CPF Arr = ROUND(12% x Gross) for a CPF member (else 0),
+        // Net Arrears = Gross - CPF Arr. Stored / sent values of the three derived lines are replaced.
+        $daA = $gm['daArrearsPaid'] ?? $gm['da_arrears_paid'] ?? 0;
+        $trA = $gm['transportArrearsPaid'] ?? $gm['transport_arrears_paid'] ?? 0;
+        $gm['cpfArrear'] = $gm['cpf_arrear'] = \App\Support\PayrollTotals::cpfOnArrears($daA, $trA, \App\Support\PayrollTotals::isCpfMember($gm));
+        $chain = \App\Support\PayrollTotals::arrearChain($daA, $trA, $gm['cpfArrear']);
         $gm['grossArrear'] = $gm['gross_arrear'] = $chain['grossArrear'];
         $gm['netArrear'] = $gm['net_arrear'] = $chain['netArrear'];
 
@@ -604,7 +669,7 @@ class PayrollDraftService
         // whole-rupee grid first, so the displayed lines are what is stored and the totals are their exact sum.
         $gm = $this->normalizeMoneyLines($gm);
         if (isset($payload['govRecalc']) && is_array($payload['govRecalc'])) {
-            foreach (['earningPaidOverrides', 'deductionPaidOverrides'] as $bag) {
+            foreach (['earningPaidOverrides', 'deductionPaidOverrides', 'masterOverrides'] as $bag) {
                 if (is_array($payload['govRecalc'][$bag] ?? null)) {
                     $payload['govRecalc'][$bag] = $this->roundNumericBag($payload['govRecalc'][$bag]);
                 }
@@ -646,7 +711,7 @@ class PayrollDraftService
                     if ($group === 'earnings') {
                         if ($fieldGroup !== 'earnings' || ! ($definition->include_in_total_earnings ?? false)) continue;
                     } else {
-                        $numericDeduction = in_array($fieldGroup, ['statutory', 'deductions'], true) && ($definition->field_type ?? null) === 'number';
+                        $numericDeduction = $fieldGroup === 'statutory' && ($definition->field_type ?? null) === 'number'; // always deducted; a Deductions field follows its tick
                         if (! in_array($fieldGroup, ['deductions', 'statutory'], true) || (! ($definition->include_in_total_deductions ?? false) && ! $numericDeduction)) continue;
                     }
                 }
@@ -664,10 +729,29 @@ class PayrollDraftService
         $gm['netSalary'] = $gm['net_salary'] = $net;
         if (is_array($ded) && array_key_exists('quarterRent', $ded)) $gm['quarterRent'] = $gm['quarter_rent'] = $amount($ded['quarterRent']);
         $payload['governmentMonthly'] = $gm;
+        $payload = $this->syncRowArrearCopies($payload);
         $payload['grossPay'] = $earningTotal;
         $payload['deductions'] = $deductionTotal;
         $payload['netPay'] = $net;
         $payload['takeHome'] = $net;
+        return $payload;
+    }
+
+    /**
+     * The row-level copies of the derived arrear lines (read first by the Run Payroll screen) follow the monthly ones.
+     *
+     * @param array<string, mixed> $payload
+     * @return array<string, mixed>
+     */
+    private function syncRowArrearCopies(array $payload): array
+    {
+        $gm = $payload['governmentMonthly'] ?? null;
+        if (! is_array($gm)) return $payload;
+        foreach (['grossArrear' => 'gross_arrear', 'cpfArrear' => 'cpf_arrear', 'netArrear' => 'net_arrear'] as $key => $snake) {
+            $payload[$key] = \App\Support\Money::roundMoney($gm[$key] ?? 0);
+            if (array_key_exists($snake, $payload)) $payload[$snake] = $payload[$key];
+        }
+
         return $payload;
     }
 
@@ -887,27 +971,26 @@ class PayrollDraftService
         $keys = $cfg['cpfBasisFieldKeys'] ?? null;
         if (! is_array($keys) || $keys === []) return $gm;
 
+        // Arrear lines (da_arrears, transport_arrears, ...) are never in the regular CPF basis, whatever the configured keys say:
+        // CPF on DA + TR arrears is the CPF Arr line (PayrollTotals::cpfOnArrears), so counting them here would charge them twice.
+        // (Until Nov 2026 TR arrears were added here, rounded up, while CPF Arr covered DA only. Mirror: governmentPayroll.ts.)
         $lines = [
             'gross_basic' => 'basicPaid', 'da' => 'daPaid', 'hra' => 'hraPaid', 'medical' => 'medicalPaid', 'transport' => 'transportPaid',
             'extra_work_allowance' => 'extraWorkAllowancePaid', 'night_allowance' => 'nightAllowancePaid',
             'uniform_allowance' => 'uniformAllowancePaid', 'education_allowance' => 'educationAllowancePaid',
-            'da_arrears' => 'daArrearsPaid', 'transport_arrears' => 'transportArrearsPaid',
         ];
+        $arrearKeys = ['da_arrears', 'transport_arrears', 'gross_arrears', 'net_arrears'];
         $custom = is_array($gm['customEarnings'] ?? null) ? $gm['customEarnings'] : [];
         $basis = 0.0;
         foreach ($keys as $key) {
+            if (in_array($key, $arrearKeys, true)) continue;
             if (isset($custom[$key])) $basis += (float) $custom[$key];
             elseif (isset($lines[$key])) $basis += (float) ($gm[$lines[$key]] ?? 0);
         }
         if ($basis <= 0) return $gm;
 
-        // CIRT rule (confirmed against FoxPro): whenever TR arrears are paid, CPF = % of (basis + TR arrears) rounded UP to the next
-        // rupee. Without TR arrears the configured basis and normal rounding apply.
-        $trArrears = (float) ($gm['transportArrearsPaid'] ?? 0);
         $pct = (float) ($cfg['cpfPercentage'] ?? 12);
-        $cpf = $trArrears > 0
-            ? \App\Support\Money::percentOfCeil($basis + (in_array('transport_arrears', $keys, true) ? 0.0 : $trArrears), $pct)
-            : \App\Support\Money::percentOf($basis, $pct);
+        $cpf = \App\Support\Money::percentOf($basis, $pct);
         $deductions = is_array($gm['deductions'] ?? null) ? $gm['deductions'] : [];
         if (abs((float) ($deductions['cpf'] ?? 0) - $cpf) < 0.004) return $gm;
         $deductions['cpf'] = $cpf;
@@ -1049,6 +1132,7 @@ class PayrollDraftService
         ]);
         $payload['governmentMonthly'] = $gm;
         $payload['govRecalc'] = $gr;
+        $payload = $this->syncRowArrearCopies($payload);
         $payload['hasQuarter'] = $payload['quarterAssigned'] = $hasQuarter;
         $payload['quarterContextVersion'] = 1;
         $payload['quarterId'] = $hasQuarter ? ($quarterMeta['quarterId'] ?? null) : null;
@@ -1149,6 +1233,31 @@ class PayrollDraftService
         ];
         foreach (array_unique($fields) as $field) {
             if (! is_string($field) || $field === '') continue;
+            // A typed master-owned value is a one-month override (govRecalc.masterOverrides). The screen recalculates
+            // the whole row from it (a typed Basic moves DA / HRA / CPF), so the calculated monthly row travels with it.
+            $overrideKey = self::masterOverrideKeyForField($field);
+            if ($overrideKey !== null) {
+                $paths = [...$paths, "govRecalc.masterOverrides.$overrideKey", 'governmentMonthly', ...$totals];
+                if ($overrideKey === 'grossBasic') {
+                    $paths[] = 'govRecalc.grossBasic';
+                    $removePaths[] = 'govRecalc.earningPaidOverrides.basicPaid';
+                    continue;
+                }
+            }
+            if (str_starts_with($field, self::CLEAR_MASTER_OVERRIDE_PREFIX)) {
+                // "Use master": the override goes, and the row recalculated from the master value is stored.
+                $key = substr($field, strlen(self::CLEAR_MASTER_OVERRIDE_PREFIX));
+                if (! in_array($key, self::MASTER_OVERRIDE_KEYS, true)) {
+                    throw ValidationException::withMessages([
+                        'changedFields' => ["Unsupported payroll draft field: {$field}. Reload and update a supported field."],
+                    ]);
+                }
+                $line = $key === 'grossBasic' ? 'basicPaid' : $key;
+                $removePaths = [...$removePaths, "govRecalc.masterOverrides.$key", "govRecalc.earningPaidOverrides.$line", "govRecalc.deductionPaidOverrides.$line"];
+                $paths = [...$paths, 'governmentMonthly', 'govRecalc.grossBasic', 'govRecalc.cpfManualOverride',
+                    'govRecalc.quarterRentManualOverride', 'govRecalc.quarterRent', 'govRecalc.deductionDefaults', ...$totals];
+                continue;
+            }
             if (str_starts_with($field, 'govDeduction_')) {
                 $key = substr($field, strlen('govDeduction_'));
                 $paths = [...$paths, "governmentMonthly.deductions.$key", "govRecalc.deductionPaidOverrides.$key", ...$totals];
@@ -1207,10 +1316,12 @@ class PayrollDraftService
                 // documented dependent monthly recalculation; unrelated employee
                 // rows and record membership remain untouched.
                 $paths = [...$paths, $field, 'governmentMonthly', "govRecalc.$field",
-                    'govRecalc.earningPaidOverrides', 'govRecalc.deductionPaidOverrides',
+                    'govRecalc.earningPaidOverrides', 'govRecalc.deductionPaidOverrides', 'govRecalc.masterOverrides',
                     'govRecalc.cpfManualOverride', 'govRecalc.hplDeductionManualOverride', 'govRecalc.eolDeductionManualOverride',
                     'govRecalc.electricityManualOverride', 'govRecalc.quarterRentManualOverride', 'govRecalc.nightAllowanceManualOverride', ...$totals];
-                $removePaths = [...$removePaths, 'govRecalc.earningPaidOverrides', 'govRecalc.deductionPaidOverrides'];
+                // The day-dependent overrides (DA / HRA / Medical / Transport / CPF) go with the day change; the screen
+                // sends what is left (a typed Basic, PT, Income Tax, Water, Quarter Rent stay).
+                $removePaths = [...$removePaths, 'govRecalc.earningPaidOverrides', 'govRecalc.deductionPaidOverrides', 'govRecalc.masterOverrides'];
                 // The leave lines (HPL / EOL, month, days) travel with their day totals.
                 if ($field === 'leaveLines') $paths = [...$paths, 'govRecalc.hplDays', 'govRecalc.eolDays'];
                 continue;
@@ -1314,6 +1425,7 @@ class PayrollDraftService
             'netPay' => $row->net_pay,
             'remarks' => $row->remarks,
             'rowPayload' => $row->row_payload,
+            'masterBaseline' => $row->master_baseline,
             'version' => (int) $row->version,
             'updatedAt' => $row->updated_at?->toIso8601String(),
         ];

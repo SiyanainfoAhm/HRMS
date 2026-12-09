@@ -94,13 +94,15 @@ final class DraftCpfRuleTest extends DatabaseTestCase
         $this->assertFalse($again['changed'], 'idempotent: a second run changes nothing');
     }
 
-    public function test_tr_arrears_paid_go_into_the_basis_and_cpf_is_rounded_up(): void
+    public function test_arrears_stay_out_of_the_regular_cpf_and_their_cpf_is_the_cpf_arr_line(): void
     {
-        // CIRT rule (confirmed against FoxPro): with TR arrears paid, CPF = 12% of (paid lines + TR arrears), rounded UP.
-        $this->seedRow([], 10560.0, ['transportArrearsPaid' => 324]);
+        // DA arrears statement: CPF on DA + TR arrears is CPF Arr = ROUND(12% x (DA + TR)); the regular CPF stays 12% of the paid
+        // lines (75,698 -> 9,084), never 12% of (paid lines + TR arrears) rounded up (the FoxPro October rule, 9,123, before Nov 2026).
+        $this->seedRow([], 10560.0, ['daArrearsPaid' => 7749, 'transportArrearsPaid' => 324]);
         $gm = app(PayrollDraftService::class)->getDraft($this->world->company, self::YEAR, self::MONTH)['employees'][0]['rowPayload']['governmentMonthly'];
-        $this->assertEquals((int) ceil((75698 + 324) * 0.12), $gm['deductions']['cpf'], '12% of 76,022 = 9,122.64 -> 9,123');
-        $this->assertEquals(9123, $gm['deductions']['cpf']);
+        $this->assertEquals(9084, $gm['deductions']['cpf'], 'regular CPF without arrears');
+        $this->assertEquals(969, $gm['cpfArrear'], 'CPF Arr = ROUND(12% x 8,073)');
+        $this->assertEquals(7104, $gm['netArrear']);
     }
 
     public function test_employer_share_settings_are_empty_by_default_and_the_sheet_reads_them(): void

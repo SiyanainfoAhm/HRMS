@@ -23,7 +23,7 @@ use Symfony\Component\HttpFoundation\StreamedResponse;
 class EmployeePayrollExportService
 {
     /** @var list<string> Dedicated classifications emitted as fixed export columns. */
-    private const FIXED_CUSTOM_COMPONENTS = ['telephone_allowance', 'gpf'];
+    private const FIXED_CUSTOM_COMPONENTS = ['gpf'];
 
     public function __construct(
         private readonly PayrollMasterService $masterService,
@@ -501,7 +501,7 @@ class EmployeePayrollExportService
 
     /**
      * Custom earning/deduction columns: every definition from Settings (active, or inactive with a
-     * non-zero saved value) plus any saved key without a definition. Telephone Allowance and GPF keep
+     * non-zero saved value) plus any saved key without a definition. GPF keeps
      * their dedicated columns.
      *
      * @param  array<string, list<HrmsGovernmentMonthlyPayroll>>  $monthlyByPeriod
@@ -578,7 +578,6 @@ class EmployeePayrollExportService
         $money('Medical Paid', 'earning', $col('medical_paid'));
         $money('Night Allowance', 'earning', fn (array $c): float => $c['n']($c['gov']->night_allowance_paid ?? $c['gov']->night_allowance_amount ?? 0));
         $money('Education Allowance', 'earning', fn (array $c): float => $c['n']($c['gov']->education_allowance_paid ?? 0));
-        $money('Telephone Allowance', 'earning', fn (array $c): float => $c['n']($c['customEarnings']['telephone_allowance'] ?? 0));
         $money('Encashment', 'earning', fn (array $c): float => $c['n']($c['gov']->encashment_paid ?? 0));
         $money('Encashment DA', 'earning', fn (array $c): float => $c['n']($c['gov']->encashment_da_paid ?? 0));
         $money('DA Arrear', 'earning', fn (array $c): float => $c['n']($c['gov']->da_arrears_paid ?? 0));

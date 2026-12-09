@@ -8,7 +8,7 @@ import type { GovernmentPreviewMonthly } from "../components/payroll/GovernmentR
 import { runGovernmentPayrollCompute, type GovRecalcPayload } from "./govRunPayrollCompute";
 import { applyFrozenSheetOverridesToComputed, recalculateGovernmentSheetTotals } from "./runPayrollSheetEdit";
 import { isSamePayrollReferencePeriod, referenceSalaryFromGovRecalc } from "./hplEolDeductions";
-import { applyAutoArrearsToGovernmentMonthly, arrearChain } from "./payrollArrearCalc";
+import { applyAutoArrearsToGovernmentMonthly, arrearChain, cpfOnArrears, isCpfMember } from "./payrollArrearCalc";
 import type { PayrollConfig, PayrollFieldDefinition } from "./payrollFieldTypes";
 import type { TransportAllowanceSettings } from "./transportAllowanceSettings";
 
@@ -44,11 +44,20 @@ export function governmentRowFromCompute<T extends {
     comp as unknown as Record<string, unknown>,
     payrollFieldDefs,
   );
+  const rowDaArrear = arrear?.daArrear ?? (Number(computedGm.daArrearsPaid ?? comp.daArrearsPaid) || 0);
+  const rowTrArrear = arrear?.transportArrear ?? (Number(computedGm.transportArrearsPaid ?? comp.transportArrearsPaid) || 0);
+  // CPF Arr = ROUND(12% x (DA + TR)) for a CPF member (regular CPF after the frozen overrides > 0), else 0.
+  const rowCpfArrear = cpfOnArrears(rowDaArrear, rowTrArrear, isCpfMember(computedGm));
+  const rowArrearChain = arrearChain(rowDaArrear, rowTrArrear, rowCpfArrear);
   // Side-panel payment lines are real payable components. Keep their named
   // values inside the monthly sheet before deriving Gross/Deductions/Net.
   const gm = recalculateGovernmentSheetTotals(
     {
       ...computedGm,
+      cpfArrear: rowCpfArrear,
+      cpf_arrear: rowCpfArrear,
+      grossArrear: rowArrearChain.grossArrear,
+      netArrear: rowArrearChain.netArrear,
       incentive: Number(incentiveBase.incentive) || 0,
       prBonus: Number(incentiveBase.prBonus) || 0,
       reimbursement: Number(incentiveBase.reimbursement) || 0,
@@ -59,10 +68,6 @@ export function governmentRowFromCompute<T extends {
   const totalDeductions = Number(gm.totalDeductions ?? comp.totalDeductions) || 0;
   const netSalary = Number(gm.netSalary ?? comp.netSalary) || 0;
   const ded = (gm.deductions ?? comp.deductions) as GovernmentDeductionDefaults;
-  const rowDaArrear = arrear?.daArrear ?? (Number(gm.daArrearsPaid ?? comp.daArrearsPaid) || 0);
-  const rowTrArrear = arrear?.transportArrear ?? (Number(gm.transportArrearsPaid ?? comp.transportArrearsPaid) || 0);
-  const rowCpfArrear = arrear?.cpfArrear ?? (Number(gm.cpfArrear ?? comp.cpfArrear) || 0);
-  const rowArrearChain = arrearChain(rowDaArrear, rowTrArrear, rowCpfArrear);
 
   return {
     ...row,
@@ -107,7 +112,6 @@ export function applyGovernmentPayrollRowCompute(
   const dim = Math.max(1, Math.floor(opts.daysInMonth));
   const arrear = opts.arrearOverride ?? arrearSnapshotFromRow(row);
   const { comp, capped, unpaidDays } = runGovernmentPayrollCompute(gr, {
-    transportArrear: arrear.transportArrear,
     daysInMonth: dim,
     payDays: payDaysVal,
     payrollConfig: opts.payrollConfig,
@@ -118,7 +122,7 @@ export function applyGovernmentPayrollRowCompute(
   });
   const withArrear = applyAutoArrearsToGovernmentMonthly(
     comp,
-    opts.arrearOverride ?? arrearSnapshotFromRow(row),
+    arrear,
   );
   return { comp: withArrear, capped, unpaidDays };
 }

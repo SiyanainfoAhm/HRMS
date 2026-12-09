@@ -67,6 +67,17 @@ class HrmsPayrollMaster extends Model
         ];
     }
 
+    protected static function booted(): void
+    {
+        // Setting a deactivated (inactive / retired / deceased / resigned) employee back to Active undoes the deactivation date (and its gratuity / leave
+        // encashment record), so Run Payroll pays them in full again.
+        static::saved(function (self $master): void {
+            if ($master->status === 'active' && $master->wasChanged('status') && $master->getOriginal('status') !== 'active') {
+                app(\App\Services\RetirementBenefitService::class)->undoOnReactivation($master);
+            }
+        });
+    }
+
     public function company(): BelongsTo { return $this->belongsTo(HrmsCompany::class, 'company_id'); }
     public function employeeUser(): BelongsTo { return $this->belongsTo(HrmsUser::class, 'employee_user_id'); }
     public function user(): BelongsTo { return $this->belongsTo(HrmsUser::class, 'user_id'); }

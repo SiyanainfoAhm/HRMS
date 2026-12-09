@@ -73,6 +73,31 @@ export function arrearChain(da: unknown, tr: unknown, cpf: unknown): { grossArre
   return { grossArrear, netArrear: r2(grossArrear - n(cpf)) };
 }
 
+/** CPF rate on arrears, in percent (CIRT DA arrears statement: 12% of DA + TR arrears). */
+export const CPF_ARREAR_PERCENT = 12;
+
+/**
+ * THE CPF on arrears (mirror: PayrollTotals::cpfOnArrears in PHP, shared fixture
+ * backend/tests/fixtures/cpf_arrear_cases.json): ROUND(12% x (DA arrears + TR arrears)), rounded once on the
+ * total, and 0 for an employee who is not a CPF member. CPF Arr is derived, never typed.
+ */
+export function cpfOnArrears(da: unknown, tr: unknown, cpfMember = true): number {
+  if (!cpfMember) return 0;
+  const { grossArrear } = arrearChain(da, tr, 0);
+  return grossArrear > 0 ? percentOf(grossArrear, CPF_ARREAR_PERCENT) : 0;
+}
+
+/**
+ * A CPF member for the month = the row carries a regular CPF deduction (> 0) (mirror: PayrollTotals::isCpfMember).
+ * GPF subscribers and others without CPF have 0 there. Accepts a monthly snapshot or its `deductions` bag.
+ */
+export function isCpfMember(gmOrDeductions: unknown): boolean {
+  const s = (gmOrDeductions ?? {}) as Record<string, unknown>;
+  const ded = (s.deductions && typeof s.deductions === "object" ? s.deductions : s) as Record<string, unknown>;
+  const n = Number(ded.cpf ?? s.cpf_amount ?? 0);
+  return Number.isFinite(n) && roundMoney(n) > 0;
+}
+
 /** A present number (including an entered 0); undefined for null/blank/NaN. */
 function presentNumber(v: unknown): number | undefined {
   if (v === null || v === undefined || v === "") return undefined;
@@ -100,8 +125,9 @@ export function applyAutoArrearsToGovernmentMonthly<T extends Record<string, unk
 ): T & { grossArrear: number; cpfArrear: number; netArrear: number } {
   const daA = presentNumber(arrear?.daArrear) ?? 0;
   const trA = presentNumber(arrear?.transportArrear) ?? 0;
-  const cpfA = presentNumber(arrear?.cpfArrear) ?? 0;
-  // Gross Arrears = DA + TR and Net Arrears = Gross - CPF Arr, always derived (a passed-in gross/net is ignored).
+  // CPF Arr = ROUND(12% x (DA + TR)) for a CPF member, else 0; Gross Arrears = DA + TR and Net Arrears = Gross - CPF Arr.
+  // All three are always derived (a passed-in CPF / gross / net is ignored).
+  const cpfA = cpfOnArrears(daA, trA, isCpfMember(comp));
   const { grossArrear: grossA, netArrear: netA } = arrearChain(daA, trA, cpfA);
 
   // Arrear already inside the snapshot totals.

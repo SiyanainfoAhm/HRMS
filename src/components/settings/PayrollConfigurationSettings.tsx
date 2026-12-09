@@ -16,8 +16,8 @@ import { cn } from "@/lib/cn";
 import {
   earningFieldsForCpfBasis,
   FIELD_GROUPS,
-  FIELD_TYPES,
   fieldKeyFromLabel,
+  fieldTypesForGroup,
   type PayrollFieldDefinition,
   type PayrollFieldGroup,
 } from "@/lib/payrollFieldTypes";
@@ -37,6 +37,7 @@ type FieldFormState = {
   showInPayrollMaster: boolean;
   showInRunPayroll: boolean;
   showInSalarySlip: boolean;
+  showInExcelExports: boolean;
   includeInTotalEarnings: boolean;
   includeInTotalDeductions: boolean;
   isActive: boolean;
@@ -56,6 +57,7 @@ const emptyFieldForm = (): FieldFormState => ({
   showInPayrollMaster: true,
   showInRunPayroll: true,
   showInSalarySlip: true,
+  showInExcelExports: true,
   includeInTotalEarnings: true,
   includeInTotalDeductions: true,
   isActive: true,
@@ -77,19 +79,23 @@ function parseApiError(data: unknown, fallback: string): string {
 }
 
 function fieldFromApi(f: PayrollFieldDefinition): FieldFormState {
+  const group = (f.fieldGroup as PayrollFieldGroup) || "earnings";
+  // A Dropdown is not offered for Earnings / Deductions; an older such field opens as Number (saving changes it).
+  const legacyDropdown = f.fieldType === "dropdown" && fieldTypesForGroup(group).every((t) => t.value !== "dropdown");
   return {
     id: f.id,
     fieldLabel: f.fieldLabel,
     fieldKey: f.fieldKey,
-    fieldGroup: (f.fieldGroup as PayrollFieldGroup) || "earnings",
-    fieldType: f.fieldType,
+    fieldGroup: group,
+    fieldType: legacyDropdown ? "number" : f.fieldType,
     calculationType: f.calculationType || "manual_entry",
     defaultValue: f.defaultValue ?? "",
-    dropdownOptions: (f.dropdownOptions ?? []).join(", "),
+    dropdownOptions: legacyDropdown ? "" : (f.dropdownOptions ?? []).join(", "),
     isRequired: f.isRequired,
     showInPayrollMaster: f.showInPayrollMaster,
     showInRunPayroll: f.showInRunPayroll,
     showInSalarySlip: f.showInSalarySlip,
+    showInExcelExports: f.showInExcelExports ?? true,
     includeInTotalEarnings: f.includeInTotalEarnings,
     includeInTotalDeductions: f.includeInTotalDeductions,
     isActive: f.isActive,
@@ -232,6 +238,7 @@ export function PayrollConfigurationSettings() {
       showInPayrollMaster: form.showInPayrollMaster,
       showInRunPayroll: form.showInRunPayroll,
       showInSalarySlip: form.showInSalarySlip,
+      showInExcelExports: form.showInExcelExports,
       includeInTotalEarnings: form.fieldGroup === "earnings" ? form.includeInTotalEarnings : false,
       // Numeric statutory contributions/recoveries are deductions too.  Keep
       // their inclusion choice instead of silently sending false to the API.
@@ -489,6 +496,7 @@ export function PayrollConfigurationSettings() {
                       <th>Master</th>
                       <th>Run</th>
                       <th>Slip</th>
+                      <th>Excel</th>
                       <th>Active</th>
                       <th>Actions</th>
                     </tr>
@@ -511,6 +519,7 @@ export function PayrollConfigurationSettings() {
                         <td>{f.showInPayrollMaster ? "Yes" : "—"}</td>
                         <td>{f.showInRunPayroll ? "Yes" : "—"}</td>
                         <td>{f.showInSalarySlip ? "Yes" : "—"}</td>
+                        <td>{f.showInExcelExports === false ? "—" : "Yes"}</td>
                         <td>
                           <Badge tone={f.isActive ? "success" : "neutral"} className="normal-case">
                             {f.isActive ? "Active" : "Inactive"}
@@ -655,7 +664,12 @@ export function PayrollConfigurationSettings() {
               label="Field group"
               value={form.fieldGroup}
               disabled={form.isSystem}
-              onChange={(v) => setForm((f) => ({ ...f, fieldGroup: v as PayrollFieldGroup }))}
+              onChange={(v) =>
+                setForm((f) => {
+                  const dropdownGone = f.fieldType === "dropdown" && fieldTypesForGroup(v).every((t) => t.value !== "dropdown");
+                  return { ...f, fieldGroup: v as PayrollFieldGroup, fieldType: dropdownGone ? "number" : f.fieldType, dropdownOptions: dropdownGone ? "" : f.dropdownOptions };
+                })
+              }
               options={FIELD_GROUPS.map((g) => ({ value: g.value, label: g.label }))}
             />
             <SelectField
@@ -663,7 +677,7 @@ export function PayrollConfigurationSettings() {
               value={form.fieldType}
               disabled={form.isSystem && Boolean(form.id)}
               onChange={(v) => setForm((f) => ({ ...f, fieldType: v }))}
-              options={FIELD_TYPES.map((t) => ({ value: t.value, label: t.label }))}
+              options={fieldTypesForGroup(form.fieldGroup).map((t) => ({ value: t.value, label: t.label }))}
             />
           </div>
           <FormField label="Default value (optional)">
@@ -703,6 +717,11 @@ export function PayrollConfigurationSettings() {
               label="Show in Salary Slip"
               checked={form.showInSalarySlip}
               onChange={(v) => setForm((f) => ({ ...f, showInSalarySlip: v }))}
+            />
+            <Toggle
+              label="Show in Excel exports"
+              checked={form.showInExcelExports}
+              onChange={(v) => setForm((f) => ({ ...f, showInExcelExports: v }))}
             />
             {form.fieldGroup === "earnings" ? (
               <Toggle

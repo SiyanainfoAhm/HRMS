@@ -25,6 +25,14 @@ import {
   transportSettingsToApiPayload,
 } from "@/lib/transportAllowanceSettings";
 
+/** Tells the user which hand-entered amounts a DA/HRA revision left as they were (e.g. transport set to 0). */
+function keptManualNote(kept: unknown): string {
+  if (!Array.isArray(kept) || kept.length === 0) return "";
+  const shown = kept.slice(0, 5).join("; ");
+  const more = kept.length > 5 ? ` and ${kept.length - 5} more` : "";
+  return ` Hand-entered amounts kept unchanged for: ${shown}${more}.`;
+}
+
 export function SettingsContent() {
   const { role } = useAuth();
   const { showToast } = useToast();
@@ -64,9 +72,24 @@ export function SettingsContent() {
     transportAllowanceHighMinLevel: String(DEFAULT_TRANSPORT_ALLOWANCE_SETTINGS.highMinLevel),
     transportAllowanceMidMinLevel: String(DEFAULT_TRANSPORT_ALLOWANCE_SETTINGS.midMinLevel),
     payrollRevisionEffectiveFrom: new Date().toISOString().slice(0, 10),
+    /** "onwards" = the new DA from the date onwards (current rate); "period" = DA for a past period only. */
+    payrollRevisionMode: "onwards" as "onwards" | "period",
+    payrollRevisionEffectiveTo: "",
   });
   const [initialDaHra, setInitialDaHra] = useState({ da: "53", hra: "30" });
   const [daRevisionConfirmOpen, setDaRevisionConfirmOpen] = useState(false);
+  // DA for a past period only (Settings): DA changed, HRA not, "Only for a past period" chosen.
+  const pastPeriodDa =
+    form.payrollRevisionMode === "period" &&
+    form.defaultDaPercent !== initialDaHra.da &&
+    form.defaultHraPercent === initialDaHra.hra;
+  const pastPeriodError = !pastPeriodDa
+    ? null
+    : !form.payrollRevisionEffectiveTo
+      ? "Choose the last day of the period."
+      : form.payrollRevisionEffectiveTo < form.payrollRevisionEffectiveFrom
+        ? "The period cannot end before it starts."
+        : null;
 
   // Settings modules
   const [isShiftsDialogOpen, setIsShiftsDialogOpen] = useState(false);
@@ -524,6 +547,8 @@ export function SettingsContent() {
           DEFAULT_TRANSPORT_ALLOWANCE_SETTINGS.midMinLevel,
       ),
       payrollRevisionEffectiveFrom: new Date().toISOString().slice(0, 10),
+      payrollRevisionMode: "onwards",
+      payrollRevisionEffectiveTo: "",
     });
     setInitialDaHra({
       da: String(company?.default_da_percent ?? 53),
@@ -580,6 +605,7 @@ export function SettingsContent() {
             : DEFAULT_TRANSPORT_ALLOWANCE_SETTINGS.midMinLevel,
         }),
         payrollRevisionEffectiveFrom: form.payrollRevisionEffectiveFrom,
+        ...(form.payrollRevisionMode === "period" ? { payrollRevisionEffectiveTo: form.payrollRevisionEffectiveTo } : {}),
         applyDaHraRevision: true,
       };
       const res = await fetch("/api/company/me", {
@@ -601,7 +627,14 @@ export function SettingsContent() {
       setDaRevisionConfirmOpen(false);
       const revision = data.payroll_revision;
       const arrearPreview = data.arrear_preview;
-      if (revision?.errors?.length) {
+      const keptNote = keptManualNote(revision?.keptManual);
+      if (revision?.period && !revision?.errors?.length) {
+        dispatchHrmsChange("payroll_master");
+        showToast(
+          "success",
+          `DA ${revision.period.daPercent}% applied to ${revision.period.from} – ${revision.period.to} for ${revision.revised} employee(s). The current DA and all other months are unchanged.${keptNote}`,
+        );
+      } else if (revision?.errors?.length) {
         const firstErr = revision.errors[0]?.message ?? "Payroll master revision failed";
         showToast("error", `Settings saved but payroll revision failed: ${firstErr}`);
       } else if (revision && revision.revised > 0) {
@@ -615,7 +648,7 @@ export function SettingsContent() {
         } else if (arrearPreview?.note) {
           msg += ` ${arrearPreview.note}`;
         }
-        showToast("success", msg);
+        showToast("success", msg + keptNote);
       } else if (revision && revision.skipped > 0) {
         dispatchHrmsChange("payroll_master");
         showToast("success", "Institute settings updated. All payroll masters already match the new DA/HRA.");
@@ -634,6 +667,10 @@ export function SettingsContent() {
     e.preventDefault();
     const daChanged = form.defaultDaPercent !== initialDaHra.da;
     const hraChanged = form.defaultHraPercent !== initialDaHra.hra;
+    if (pastPeriodError) {
+      setFormError(pastPeriodError);
+      return;
+    }
     if (daChanged || hraChanged) {
       setDaRevisionConfirmOpen(true);
       return;
@@ -1658,12 +1695,51 @@ export function SettingsContent() {
                         </span>
                       )}
                     </p>
-                    <DatePickerField
-                      label="Revision effective from"
-                      value={form.payrollRevisionEffectiveFrom}
-                      onChange={(v) => setForm((p) => ({ ...p, payrollRevisionEffectiveFrom: v }))}
-                      className="max-w-xs"
-                    />
+                    {form.defaultDaPercent !== initialDaHra.da && form.defaultHraPercent === initialDaHra.hra && (
+                      <fieldset className="mt-3 space-y-1 text-xs">
+                        <legend className="mb-1 font-medium">This DA applies</legend>
+                        <label className="flex items-start gap-2">
+                          <input
+                            type="radio"
+                            name="da-revision-mode"
+                            checked={form.payrollRevisionMode === "onwards"}
+                            onChange={() => setForm((p) => ({ ...p, payrollRevisionMode: "onwards" }))}
+                          />
+                          <span>From the date below onwards (it becomes the current DA)</span>
+                        </label>
+                        <label className="flex items-start gap-2">
+                          <input
+                            type="radio"
+                            name="da-revision-mode"
+                            checked={form.payrollRevisionMode === "period"}
+                            onChange={() => setForm((p) => ({ ...p, payrollRevisionMode: "period" }))}
+                          />
+                          <span>
+                            Only for a past period (e.g. 60% from 01-04-2026 to 30-06-2026, to run those months). The
+                            current DA of {initialDaHra.da}% and every other month stay as they are; no arrears are
+                            created.
+                          </span>
+                        </label>
+                      </fieldset>
+                    )}
+                    <div className="mt-2 flex flex-wrap gap-3">
+                      <DatePickerField
+                        label={pastPeriodDa ? "DA period from" : "Revision effective from"}
+                        value={form.payrollRevisionEffectiveFrom}
+                        onChange={(v) => setForm((p) => ({ ...p, payrollRevisionEffectiveFrom: v }))}
+                        className="max-w-xs"
+                      />
+                      {pastPeriodDa && (
+                        <DatePickerField
+                          label="DA period to"
+                          value={form.payrollRevisionEffectiveTo}
+                          onChange={(v) => setForm((p) => ({ ...p, payrollRevisionEffectiveTo: v }))}
+                          min={form.payrollRevisionEffectiveFrom || undefined}
+                          error={pastPeriodError}
+                          className="max-w-xs"
+                        />
+                      )}
+                    </div>
                   </div>
                 )}
 
@@ -1700,8 +1776,17 @@ export function SettingsContent() {
                 for all employees.
               </p>
               <p className="mt-2 text-sm text-slate-600">
-                DA: {initialDaHra.da}% → {form.defaultDaPercent}% · HRA: {initialDaHra.hra}% → {form.defaultHraPercent}%
-                · Effective from {form.payrollRevisionEffectiveFrom}.
+                {pastPeriodDa ? (
+                  <>
+                    DA {form.defaultDaPercent}% for {form.payrollRevisionEffectiveFrom} to {form.payrollRevisionEffectiveTo} only.
+                    The current DA stays {initialDaHra.da}%.
+                  </>
+                ) : (
+                  <>
+                    DA: {initialDaHra.da}% → {form.defaultDaPercent}% · HRA: {initialDaHra.hra}% → {form.defaultHraPercent}%
+                    · Effective from {form.payrollRevisionEffectiveFrom}.
+                  </>
+                )}
               </p>
               <p className="mt-2 text-sm text-slate-600">
                 Pending DA arrears for already processed months (if any) will be included in the next payroll run—not

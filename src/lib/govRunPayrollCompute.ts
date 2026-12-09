@@ -74,6 +74,14 @@ export type GovRecalcPayload = {
    */
   deductionPaidOverrides?: Partial<GovernmentDeductionDefaults>;
   earningPaidOverrides?: GovernmentEarningPaidOverrides;
+  /**
+   * One-month overrides of master-owned values typed in Run Payroll (grossBasic = this month's Basic,
+   * daPaid / hraPaid / medicalPaid / transportPaid, cpf, pt, incomeTax, water, quarterRent).
+   * Never copied to another month; see payrollDraftMasterSync.ts.
+   */
+  masterOverrides?: import("./payrollDraftMasterSync").MasterOverrides;
+  /** 2 on rows built by the master-following draft code (absent on drafts saved before it). */
+  draftModel?: number;
   customEarnings?: Record<string, number>;
   customDeductions?: Record<string, number>;
   cpfConfig?: CpfCalculationConfig;
@@ -105,8 +113,6 @@ export function runGovernmentPayrollCompute(
     runMonth: number;
     governmentMonthly?: Record<string, unknown> | null;
     transportSettings?: import("./transportAllowanceSettings").TransportAllowanceSettings;
-    /** TR arrears applied after this calculation; CPF counts them (see GovernmentMonthlyInput.transportArrearForCpf). */
-    transportArrear?: number;
   },
 ) {
   const dim = Math.max(1, Math.floor(opts.daysInMonth));
@@ -133,7 +139,6 @@ export function runGovernmentPayrollCompute(
     hplDays: gr.hplDays ?? 0,
     eolDays: gr.eolDays ?? 0,
     leaveLines: gr.leaveLines,
-    transportArrearForCpf: opts.transportArrear,
     eolReferenceMonth: gr.eolReferenceMonth ?? opts.runMonth,
     eolReferenceYear: gr.eolReferenceYear ?? opts.runYear,
     hplReferenceMonth: gr.hplReferenceMonth ?? opts.runMonth,

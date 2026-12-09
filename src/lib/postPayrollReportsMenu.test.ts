@@ -30,14 +30,14 @@ const base: PostPayrollMenuContext = { canManage: true, running: false, generate
 const reasons = (ctx: Partial<PostPayrollMenuContext>) =>
   Object.fromEntries((buildPostPayrollMenu({ ...base, ...ctx })?.items ?? []).map((i) => [i.id, i.disabledReason]));
 
-// ---- contents: the four reports and the Bank Letter, directly, in this order
+// ---- contents: the five reports and the Bank Letter, directly, in this order
 {
   const m = buildPostPayrollMenu(base)!;
-  assertEq(m.items.map((i) => i.label), ["TDS Data", "CPF / VPF Statement", "Division-Wise Salary", "Paybill", "Bank Letter"], "the reports and Bank Letter");
-  assertEq(m.items.map((i) => i.id), ["report-tds", "report-cpf", "report-division-wise", "report-paybill", "bank-letter"], "ids");
-  assertEq(m.items.slice(0, 4).every((i) => i.tag === "Excel"), true, "EXCEL badge on every report");
+  assertEq(m.items.map((i) => i.label), ["TDS Data", "CPF / VPF Statement", "Division-Wise Salary", "Paybill", "Gratuity & Leave Encashment", "Bank Letter"], "the reports and Bank Letter");
+  assertEq(m.items.map((i) => i.id), ["report-tds", "report-cpf", "report-division-wise", "report-paybill", "report-retirement-benefits", "bank-letter"], "ids");
+  assertEq(m.items.slice(0, 5).every((i) => i.tag === "Excel"), true, "EXCEL badge on every report");
   assertEq(m.items.every((i) => Boolean(i.description)), true, "every item keeps its description");
-  assertEq(m.items.map((i) => i.flow), ["multi-month", "single-month", "single-month", "single-month", "bank-letter"], "TDS uses the multi-month picker, CPF / VPF, Division-Wise and Paybill a single month, Bank Letter its formats");
+  assertEq(m.items.map((i) => i.flow), ["multi-month", "single-month", "single-month", "single-month", "single-month", "bank-letter"], "TDS uses the multi-month picker, CPF / VPF, Division-Wise and Paybill a single month, Bank Letter its formats");
   assertEq(m.bankFormats.map((i) => i.label), ["Word document", "Excel workbook", "PDF letter"], "bank letter formats, same as before");
   assertEq(m.bankFormats.map((i) => i.id), ["bank-docx", "bank-xlsx", "bank-pdf"], "format ids");
   assertEq(buildPostPayrollMenu({ ...base, canManage: false }), null, "no menu without admin rights");
@@ -50,15 +50,15 @@ const reasons = (ctx: Partial<PostPayrollMenuContext>) =>
 }
 // ---- enabled / disabled rules
 {
-  const reportIds = ["report-tds", "report-cpf", "report-division-wise", "report-paybill"];
+  const reportIds = ["report-tds", "report-cpf", "report-division-wise", "report-paybill", "report-retirement-benefits"];
   const reportReasons = (ctx: Partial<PostPayrollMenuContext>) => reportIds.map((id) => reasons(ctx)[id]);
   // The selected month (Nov 2026) is NOT generated, but Sep 2026 is: everything stays usable.
-  assertEq(reportReasons({ ym: "2026-11", generatedMonths: ["2026-09"] }), [null, null, null, null], "usable when any month is generated, even if the page month is not");
+  assertEq(reportReasons({ ym: "2026-11", generatedMonths: ["2026-09"] }), [null, null, null, null, null], "usable when any month is generated, even if the page month is not");
   assertEq(buildPostPayrollMenu({ ...base, ym: "2026-11" })!.hint, null, "no 'generate payroll first' hint then");
-  assertEq(reportReasons({ generatedMonths: null }), [null, null, null, null], "usable while the month list is still loading");
-  assertEq(reportReasons({ generatedMonths: [] }), Array(4).fill(REASON_NO_MONTH_GENERATED), "reports disabled only when no month has been generated at all");
+  assertEq(reportReasons({ generatedMonths: null }), [null, null, null, null, null], "usable while the month list is still loading");
+  assertEq(reportReasons({ generatedMonths: [] }), Array(5).fill(REASON_NO_MONTH_GENERATED), "reports disabled only when no month has been generated at all");
   assertEq(buildPostPayrollMenu({ ...base, generatedMonths: [] })!.hint, REASON_NO_MONTH_GENERATED, "with the hint above the list");
-  assertEq(reportReasons({ running: true }), Array(4).fill(REASON_BUSY), "disabled while saving or generating");
+  assertEq(reportReasons({ running: true }), Array(5).fill(REASON_BUSY), "disabled while saving or generating");
   assertEq(buildPostPayrollMenu({ ...base, running: true })!.hint, null, "busy is not a 'generate first' problem");
   // Bank Letter follows the page month's payroll (preview or draft), exactly as it did in Downloads.
   assertEq(reasons({})["bank-letter"], null, "bank letter enabled with a calculated page month");
@@ -100,7 +100,7 @@ const render = (props: Partial<Parameters<typeof PostPayrollReportsMenu>[0]>) =>
 
   const open = render({ defaultOpen: true, forceLayout: "popover" });
   assertEq(open.includes('aria-expanded="true"'), true, "expanded when open");
-  assertEq((open.match(/role="menuitem"/g) ?? []).length, 5, "four reports and Bank Letter listed directly, no submenu");
+  assertEq((open.match(/role="menuitem"/g) ?? []).length, 6, "five reports and Bank Letter listed directly, no submenu");
   assertEq((open.match(/aria-haspopup="menu"/g) ?? []).length, 1, "only the trigger opens a menu");
   assertEq(["TDS Data", "CPF / VPF Statement", "Division-Wise Salary", "Paybill", "Bank Letter"].every((l) => open.includes(l)), true, "labels");
   assertEq(open.includes("Export Employee Payroll"), false, "Export Employee Payroll is not in this menu either");
@@ -112,7 +112,7 @@ const render = (props: Partial<Parameters<typeof PostPayrollReportsMenu>[0]>) =>
 
   const none = render({ defaultOpen: true, forceLayout: "popover", initialPeriods: [] });
   assertEq(none.includes(REASON_NO_MONTH_GENERATED), true, "message when no month is generated at all");
-  assertEq((none.match(/aria-disabled="true"/g) ?? []).length, 4, "the four reports are disabled then (Bank Letter is not)");
+  assertEq((none.match(/aria-disabled="true"/g) ?? []).length, 5, "the five reports are disabled then (Bank Letter is not)");
 
   const bank = render({ defaultOpen: true, forceLayout: "popover", defaultBankFormats: true });
   assertEq(bank.includes("Word document") && bank.includes("Excel workbook") && bank.includes("PDF letter"), true, "Bank Letter lists its three formats");
@@ -139,7 +139,7 @@ const render = (props: Partial<Parameters<typeof PostPayrollReportsMenu>[0]>) =>
 
   const sheet = render({ defaultOpen: true, forceLayout: "sheet" });
   assertEq(sheet.includes('aria-label="Close post-payroll reports"'), true, "phone sheet has a close button");
-  assertEq((sheet.match(/role="menuitem"/g) ?? []).length, 5, "phone sheet lists the four reports and Bank Letter");
+  assertEq((sheet.match(/role="menuitem"/g) ?? []).length, 6, "phone sheet lists the five reports and Bank Letter");
   assertEq(sheet.includes("min-h-[44px]"), true, "44px rows on phones");
 
   assertEq(render({ canManage: false }).includes("Post-payroll reports"), false, "hidden for non-admin roles");

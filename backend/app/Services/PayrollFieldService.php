@@ -172,6 +172,7 @@ class PayrollFieldService
 
         $group = (string) ($data['field_group'] ?? $data['fieldGroup'] ?? 'earnings');
         $fieldType = (string) ($data['field_type'] ?? $data['fieldType'] ?? 'number');
+        $this->assertDropdownAllowed($group, $fieldType);
         $calculationType = (string) ($data['calculation_type'] ?? $data['calculationType'] ?? 'manual_entry');
         $this->assertSupportedCustomCalculationType($calculationType);
         $includeEarnings = (bool) ($data['include_in_total_earnings'] ?? $data['includeInTotalEarnings'] ?? false);
@@ -184,9 +185,9 @@ class PayrollFieldService
             && ! array_key_exists('include_in_total_deductions', $data) && ! array_key_exists('includeInTotalDeductions', $data)) {
             $includeDeductions = true;
         }
-        // A numeric field in either recovery group is always deducted. This
-        // also guards against clients sending the checkbox's default false.
-        if (in_array($group, ['deductions', 'statutory'], true) && $fieldType === 'number') {
+        // Numeric Statutory fields (GPF ...) are always deducted. A Deductions field follows its "Include in total deductions" tick,
+        // exactly like an earning follows "Include in total earnings".
+        if ($group === 'statutory' && $fieldType === 'number') {
             $includeDeductions = true;
         }
 
@@ -204,6 +205,7 @@ class PayrollFieldService
             'show_in_payroll_master' => (bool) ($data['show_in_payroll_master'] ?? $data['showInPayrollMaster'] ?? true),
             'show_in_run_payroll' => (bool) ($data['show_in_run_payroll'] ?? $data['showInRunPayroll'] ?? true),
             'show_in_salary_slip' => (bool) ($data['show_in_salary_slip'] ?? $data['showInSalarySlip'] ?? true),
+            'show_in_excel_exports' => (bool) ($data['show_in_excel_exports'] ?? $data['showInExcelExports'] ?? true),
             'include_in_total_earnings' => $includeEarnings,
             'include_in_total_deductions' => $includeDeductions,
             'is_system' => false,
@@ -226,6 +228,7 @@ class PayrollFieldService
                 'show_in_payroll_master', 'showInPayrollMaster',
                 'show_in_run_payroll', 'showInRunPayroll',
                 'show_in_salary_slip', 'showInSalarySlip',
+                'show_in_excel_exports', 'showInExcelExports',
                 'is_active', 'display_order', 'displayOrder',
                 'default_value', 'defaultValue',
             ];
@@ -248,6 +251,10 @@ class PayrollFieldService
         $newType = (string) ($data['field_type'] ?? $data['fieldType'] ?? $field->field_type);
         $newGroup = (string) ($data['field_group'] ?? $data['fieldGroup'] ?? $field->field_group);
         $newCalculationType = (string) ($data['calculation_type'] ?? $data['calculationType'] ?? $field->calculation_type);
+        // Only a change INTO "dropdown under Earnings / Deductions" is refused: an older such field can still be (de)activated.
+        if ($newType !== $field->field_type || $newGroup !== $field->field_group) {
+            $this->assertDropdownAllowed($newGroup, $newType);
+        }
         if (! $field->is_system
             && $newCalculationType !== $field->calculation_type
             && (array_key_exists('calculation_type', $data) || array_key_exists('calculationType', $data))) {
@@ -259,9 +266,8 @@ class PayrollFieldService
                 ? (bool) $data['includeInTotalDeductions']
                 : $field->include_in_total_deductions);
 
-        // Numeric fields in either recovery group are always deductions.
-        // Text statutory identifiers (PAN, UAN, etc.) remain excluded.
-        if (in_array($newGroup, ['deductions', 'statutory'], true) && $newType === 'number') {
+        // Numeric Statutory fields are always deducted; a Deductions field follows its own tick. Text statutory identifiers (PAN, UAN ...) stay excluded.
+        if ($newGroup === 'statutory' && $newType === 'number') {
             $includeInTotalDeductions = true;
         }
         if ($newType !== $field->field_type && $this->fieldHasValues($field)) {
@@ -285,6 +291,7 @@ class PayrollFieldService
             'show_in_payroll_master' => array_key_exists('show_in_payroll_master', $data) ? (bool) $data['show_in_payroll_master'] : (array_key_exists('showInPayrollMaster', $data) ? (bool) $data['showInPayrollMaster'] : $field->show_in_payroll_master),
             'show_in_run_payroll' => array_key_exists('show_in_run_payroll', $data) ? (bool) $data['show_in_run_payroll'] : (array_key_exists('showInRunPayroll', $data) ? (bool) $data['showInRunPayroll'] : $field->show_in_run_payroll),
             'show_in_salary_slip' => array_key_exists('show_in_salary_slip', $data) ? (bool) $data['show_in_salary_slip'] : (array_key_exists('showInSalarySlip', $data) ? (bool) $data['showInSalarySlip'] : $field->show_in_salary_slip),
+            'show_in_excel_exports' => array_key_exists('show_in_excel_exports', $data) ? (bool) $data['show_in_excel_exports'] : (array_key_exists('showInExcelExports', $data) ? (bool) $data['showInExcelExports'] : $field->show_in_excel_exports),
             'include_in_total_earnings' => array_key_exists('include_in_total_earnings', $data) ? (bool) $data['include_in_total_earnings'] : (array_key_exists('includeInTotalEarnings', $data) ? (bool) $data['includeInTotalEarnings'] : $field->include_in_total_earnings),
             'include_in_total_deductions' => $includeInTotalDeductions,
             'is_active' => array_key_exists('is_active', $data) ? (bool) $data['is_active'] : (array_key_exists('isActive', $data) ? (bool) $data['isActive'] : $field->is_active),
@@ -798,10 +805,7 @@ class PayrollFieldService
         $fields = HrmsPayrollFieldDefinition::query()
             ->where('company_id', $companyId)
             ->where('is_active', true)
-            ->where(function ($query): void {
-                $query->where('is_system', false)
-                    ->orWhere('field_key', 'telephone_allowance');
-            })
+            ->where('is_system', false)
             ->where('field_group', 'earnings')
             ->where('include_in_total_earnings', true)
             ->get();
@@ -825,16 +829,11 @@ class PayrollFieldService
             ->where('company_id', $companyId)
             ->where('is_active', true)
             ->where('is_system', false)
+            ->whereIn('field_group', ['deductions', 'statutory'])
             ->where(function ($query): void {
-                $query
-                    // Numeric Deduction and Statutory values are recoveries by
-                    // definition. Include legacy/imported records even if their
-                    // include-in-total flag was not saved.
-                    ->whereIn('field_group', ['deductions', 'statutory'])
-                    ->where(function ($query): void {
-                        $query->where('field_type', 'number')
-                            ->orWhere('include_in_total_deductions', true);
-                    });
+                // A Deductions field counts when ticked "Include in total deductions"; a numeric Statutory field (GPF) always counts.
+                $query->where('include_in_total_deductions', true)
+                    ->orWhere(fn ($q) => $q->where('field_group', 'statutory')->where('field_type', 'number'));
             })
             ->get();
 
@@ -856,10 +855,7 @@ class PayrollFieldService
         $fields = HrmsPayrollFieldDefinition::query()
             ->where('company_id', $companyId)
             ->where('is_active', true)
-            ->where(function ($query): void {
-                $query->where('is_system', false)
-                    ->orWhere('field_key', 'telephone_allowance');
-            })
+            ->where('is_system', false)
             ->where('field_group', 'earnings')
             ->get();
 
@@ -932,6 +928,16 @@ class PayrollFieldService
         return HrmsPayrollFieldValue::query()->where('field_definition_id', $field->id)->exists();
     }
 
+    /** Earnings and Deductions fields hold amounts, so a Dropdown (a list of text choices) is not allowed for them. */
+    private function assertDropdownAllowed(string $group, string $type): void
+    {
+        if ($type === 'dropdown' && in_array($group, ['earnings', 'deductions'], true)) {
+            throw ValidationException::withMessages([
+                'field_type' => ['Dropdown is not available for Earnings or Deductions fields. Use Number (or Percentage).'],
+            ]);
+        }
+    }
+
     /**
      * Generic custom values are employee-entered amounts.  Percentage and formula
      * fields require an explicitly defined base/formula, which the shared payroll
@@ -967,6 +973,7 @@ class PayrollFieldService
             'showInPayrollMaster' => $field->show_in_payroll_master,
             'showInRunPayroll' => $field->show_in_run_payroll,
             'showInSalarySlip' => $field->show_in_salary_slip,
+            'showInExcelExports' => (bool) $field->show_in_excel_exports,
             'includeInTotalEarnings' => $field->include_in_total_earnings,
             'includeInTotalDeductions' => $field->include_in_total_deductions,
             'isSystem' => $field->is_system,

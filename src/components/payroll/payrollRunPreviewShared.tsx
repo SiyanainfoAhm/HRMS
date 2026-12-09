@@ -83,6 +83,7 @@ export function FieldChip({
   onChange,
   mirrorHint,
   overrideHint,
+  onClearOverride,
 }: {
   label: string;
   readOnly: boolean;
@@ -90,6 +91,8 @@ export function FieldChip({
   onChange: (n: number) => void;
   /** Set when the amount was typed by hand instead of coming from the system (visible marker). */
   overrideHint?: string;
+  /** With `overrideHint`: removes the one-month override so the field goes back to the Payroll Master value. */
+  onClearOverride?: () => void;
   /** Set for read-only mirrors of the Arrears (UNPAID) section: never rendered as an input. */
   mirrorHint?: string;
 }) {
@@ -130,6 +133,16 @@ export function FieldChip({
       )}
       {overrideHint ? (
         <span className="w-full truncate text-center text-[8px] font-semibold uppercase text-amber-800">{overrideHint}</span>
+      ) : null}
+      {overrideHint && onClearOverride && !readOnly ? (
+        <button
+          type="button"
+          className="text-[9px] font-medium text-amber-900 underline"
+          data-clear-override="true"
+          onClick={onClearOverride}
+        >
+          Use master
+        </button>
       ) : null}
     </div>
   );

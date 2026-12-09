@@ -21,7 +21,7 @@ final class PayrollFieldRegistry
 
     /** Other standard components payroll accepts as a CPF basis (shared by Settings validation and preflight). */
     public const EXTRA_CPF_BASIS_KEYS = [
-        'telephone_allowance', 'education_allowance', 'encashment', 'gpf',
+        'education_allowance', 'encashment', 'gpf',
         'extra_work_allowance', 'night_allowance', 'uniform_allowance', 'da_arrears',
         'transport_arrears', 'gross_arrears', 'net_arrears',
     ];
@@ -85,8 +85,6 @@ final class PayrollFieldRegistry
             $row(['field_label' => 'N. All.', 'field_key' => 'night_allowance', 'field_group' => 'earnings', 'field_type' => 'number', 'include_in_total_earnings' => true]),
             $row(['field_label' => 'Uniform Allowance', 'field_key' => 'uniform_allowance', 'field_group' => 'earnings', 'field_type' => 'number', 'include_in_total_earnings' => true]),
             $row(['field_label' => 'Education Allowance', 'field_key' => 'education_allowance', 'field_group' => 'earnings', 'field_type' => 'number', 'include_in_total_earnings' => true]),
-            // Separate statutory/accounting classifications; never fold into Other Allowance.
-            $row(['field_label' => 'Telephone Allowance', 'field_key' => 'telephone_allowance', 'field_group' => 'earnings', 'field_type' => 'number', 'include_in_total_earnings' => true]),
             $row(['field_label' => 'Encashment', 'field_key' => 'encashment', 'field_group' => 'earnings', 'field_type' => 'number', 'include_in_total_earnings' => true]),
             $row(['field_label' => PayrollLabels::DA_ARREARS, 'field_key' => 'da_arrears', 'field_group' => 'earnings', 'field_type' => 'number', 'include_in_total_earnings' => true]),
             $row(['field_label' => PayrollLabels::TRANSPORT_ARREARS, 'field_key' => 'transport_arrears', 'field_group' => 'earnings', 'field_type' => 'number', 'include_in_total_earnings' => true]),
@@ -133,7 +131,7 @@ final class PayrollFieldRegistry
     }
 
     /** System components which deliberately store employee-specific values in the dynamic-value table. */
-    public const MASTER_VALUE_SYSTEM_KEYS = ['education_allowance', 'telephone_allowance', 'encashment'];
+    public const MASTER_VALUE_SYSTEM_KEYS = ['education_allowance', 'encashment'];
 
     /**
      * Resolve earning amounts for CPF basis from master calculation context.

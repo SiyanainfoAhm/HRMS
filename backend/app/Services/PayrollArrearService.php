@@ -869,7 +869,26 @@ final class PayrollArrearService
             ];
         }
 
-        return array_values($grouped);
+        return array_values(array_map(fn (array $g): array => $this->withCpfOnTotalGross($g), $grouped));
+    }
+
+    /**
+     * CPF Arr of an employee's arrears = ROUND(12% x (DA + TR arrears)) on the TOTAL, not the sum of per-month roundings
+     * (PayrollTotals::cpfOnArrears, as on the DA arrears statement); Net = Gross - CPF. Whether the employee is a CPF
+     * member at all is decided on the payroll row where these totals are applied (no regular CPF -> CPF Arr 0).
+     *
+     * @param  array<string, mixed>  $t
+     * @return array<string, mixed>
+     */
+    private function withCpfOnTotalGross(array $t): array
+    {
+        $da = \App\Support\Money::roundMoney($t['daArrear'] ?? 0);
+        $tr = \App\Support\Money::roundMoney($t['transportArrear'] ?? 0);
+        $t['grossArrear'] = \App\Support\PayrollTotals::arrearChain($da, $tr, 0)['grossArrear'];
+        $t['cpfArrear'] = \App\Support\PayrollTotals::cpfOnArrears($da, $tr);
+        $t['netArrear'] = \App\Support\Money::roundMoney($t['grossArrear'] - $t['cpfArrear']);
+
+        return $t;
     }
 
     /**
@@ -1180,7 +1199,7 @@ final class PayrollArrearService
             ]);
         }
 
-        return $employeeTotals;
+        return array_map(fn (array $t): array => $this->withCpfOnTotalGross($t), $employeeTotals);
     }
 
     /**
@@ -1728,9 +1747,12 @@ final class PayrollArrearService
                 $payLevel = (int) ($newMaster?->pay_level ?? $historicalMaster?->pay_level ?? 1);
             }
 
+            // No transport paid that month (e.g. a director without transport): no transport arrear either.
+            $noTransportPaid = $gov->transport_paid !== null && (float) $gov->transport_paid <= 0;
+
             return [
                 'basic' => $basic,
-                'transport_base' => $this->transportBaseFromPayLevel($payLevel, $newMaster, $employeeUserId, $companyId),
+                'transport_base' => $noTransportPaid ? 0.0 : $this->transportBaseFromPayLevel($payLevel, $newMaster, $employeeUserId, $companyId),
                 'old_da_percent' => $oldDaPercent,
                 'cpf_rate' => $cpfRate,
                 'monthly_payroll_id' => $gov->id,
@@ -1749,9 +1771,12 @@ final class PayrollArrearService
         $basic = (float) ($master->gross_basic_pay ?? $master->gross_basic ?? 0);
         $oldDaPercent = $this->resolveOldDaPercentForArrearMonth(null, $basic, $master, $event);
 
+        // A master version with its transport set to 0 by hand gets no transport arrear.
+        $noTransport = $master->transport_total !== null && $master->transport_total !== '' && (float) $master->transport_total <= 0;
+
         return [
             'basic' => $basic,
-            'transport_base' => $this->transportBaseFromPayLevel($payLevel, $master, $employeeUserId, $companyId),
+            'transport_base' => $noTransport ? 0.0 : $this->transportBaseFromPayLevel($payLevel, $master, $employeeUserId, $companyId),
             'old_da_percent' => $oldDaPercent,
             'cpf_rate' => $this->resolveCpfRate($master->id, $employeeUserId, $companyId, $periodStart),
             'monthly_payroll_id' => null,
@@ -1820,19 +1845,9 @@ final class PayrollArrearService
 
     private function resolveCpfRate(?string $masterId, string $employeeUserId, string $companyId, string $asOfDate): float
     {
-        $master = $masterId
-            ? $this->findMasterOrHistoryById($masterId)
-            : $this->masterForDate($employeeUserId, $companyId, $asOfDate);
-
-        $cpfDefault = (float) ($master?->cpf_default ?? 0);
-        if ($cpfDefault > 0 && $master) {
-            $totalEarnings = (float) ($master->total_earnings ?? 0);
-            if ($totalEarnings > 0) {
-                return $cpfDefault / $totalEarnings;
-            }
-        }
-
-        return self::DEFAULT_CPF_RATE;
+        // CPF on arrears is 12% of DA + TR arrears for every CPF member (DA arrears statement). The earlier ratio
+        // cpf_default / total_earnings gave a lower rate whenever the CPF basis was not all of total earnings.
+        return \App\Support\PayrollTotals::CPF_ARREAR_PERCENT / 100;
     }
 
     private function masterForDate(string $employeeUserId, string $companyId, string $date): ?HrmsPayrollMaster

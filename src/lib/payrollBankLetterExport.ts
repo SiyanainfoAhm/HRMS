@@ -7,6 +7,7 @@ import type { BankLetterEmployeePayload } from "@/lib/payrollBankLetter";
 import { formatPayrollMonthYear } from "@/lib/payrollDownloadFilenames";
 import { contentColumnWidths } from "@/lib/payrollExcelStyles";
 import { assertExportHeaders } from "@/lib/exportHeaderGuard";
+import { BANK_LETTER_PAPER, cmToInches, cmToPoints, inchesToMm } from "@/lib/printPaper";
 
 export type BankLetterExportFormat = "docx" | "xlsx" | "pdf";
 
@@ -88,20 +89,21 @@ export function buildBankLetterExcelBlob(
   const salaryMonth = bankLetterSalaryMonthLabel(month, year);
   const total = totalAmount(employees);
 
+  // Fanfold dot matrix printing: Arial 10-11, no shading, a thin rule under the headings.
   const headerStyle = {
-    font: { bold: true, sz: 11 },
+    font: { name: "Arial", bold: true, sz: 10 },
     alignment: { horizontal: "center", vertical: "center", wrapText: true },
-    fill: { patternType: "solid", fgColor: { rgb: "E2E8F0" } },
+    border: { bottom: { style: "thin", color: { rgb: "000000" } } },
   };
-  const titleStyle = { font: { bold: true, sz: 14 }, alignment: { horizontal: "left" } };
-  const metaStyle = { font: { sz: 11 } };
-  const textStyle = { font: { sz: 10 }, alignment: { vertical: "center" } };
+  const titleStyle = { font: { name: "Arial", bold: true, sz: 11 }, alignment: { horizontal: "left" } };
+  const metaStyle = { font: { name: "Arial", sz: 11 } };
+  const textStyle = { font: { name: "Arial", sz: 10 }, alignment: { vertical: "center" } };
   const amountStyle = {
-    font: { sz: 10 },
+    font: { name: "Arial", sz: 10 },
     alignment: { horizontal: "right", vertical: "center" },
   };
   const totalStyle = {
-    font: { bold: true, sz: 11 },
+    font: { name: "Arial", bold: true, sz: 11 },
     alignment: { horizontal: "right", vertical: "center" },
   };
 
@@ -176,15 +178,44 @@ export function buildBankLetterExcelBlob(
     });
     ws["!autofilter"] = { ref: `A5:E${5 + employees.length}` };
     ws["!views"] = [{ state: "frozen", ySplit: 5, topLeftCell: "A6", activePane: "bottomLeft" }];
-    ws["!pageSetup"] = { orientation: "portrait", fitToPage: true, fitToWidth: 1, fitToHeight: 0 };
+    for (const addr of ["A1", "A2", "A3", `A${totalRow + 2}`]) {
+      const cell = ws[addr];
+      if (cell && typeof cell === "object" && !(cell as { s?: unknown }).s) Object.assign(cell, { s: metaStyle });
+    }
   }
+  // Fanfold margins (inches); the footer ("Page x of y") sits inside the bottom margin.
+  const side = cmToInches(BANK_LETTER_PAPER.marginSideCm);
+  const tb = cmToInches(BANK_LETTER_PAPER.marginTopBottomCm);
+  ws["!margins"] = { left: side, right: side, top: tb, bottom: tb, header: 0, footer: Math.round((tb / 2) * 10000) / 10000 };
 
   const wb = XLSX.utils.book_new();
   XLSX.utils.book_append_sheet(wb, ws, "Bank Letter");
-  const out = XLSX.write(wb, { bookType: "xlsx", type: "array" });
+  // The column headings (row 5) repeat at the top of every printed page.
+  wb.Workbook = { Names: [{ Name: "_xlnm.Print_Titles", Ref: "'Bank Letter'!$5:$5", Sheet: 0 }] };
+  const out = applyBankLetterPageSetup(XLSX.write(wb, { bookType: "xlsx", type: "array" }) as ArrayBuffer);
   return new Blob([out], {
     type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
   });
+}
+
+/**
+ * xlsx-js-style writes page margins but no <pageSetup> (its "!pageSetup" is ignored). Add the fanfold paper
+ * (paperWidth / paperHeight, which Excel prefers over a paperSize code), portrait at 100% (no shrink to fit) and a
+ * centred "Page x of y" footer to the saved sheet, using SheetJS's own zip reader / writer.
+ */
+export function applyBankLetterPageSetup(xlsx: ArrayBuffer | Uint8Array): Uint8Array {
+  const zip = XLSX.CFB.read(xlsx instanceof Uint8Array ? xlsx : new Uint8Array(xlsx), { type: "array" });
+  const entry = XLSX.CFB.find(zip, "/xl/worksheets/sheet1.xml");
+  if (!entry?.content) throw new Error("Bank letter workbook has no sheet to set the paper on.");
+  const xml = new TextDecoder().decode(entry.content as Uint8Array);
+  const setup =
+    `<pageSetup paperWidth="${inchesToMm(BANK_LETTER_PAPER.widthIn)}mm" paperHeight="${inchesToMm(BANK_LETTER_PAPER.heightIn)}mm" orientation="portrait" scale="100"/>` +
+    `<headerFooter><oddFooter>&amp;C&amp;"Arial,Regular"&amp;10Page &amp;P of &amp;N</oddFooter></headerFooter>`;
+  const cleaned = xml.replace(/<pageSetup\b[^>]*\/>/g, "").replace(/<headerFooter\b[\s\S]*?<\/headerFooter>/g, "");
+  if (!/<pageMargins\b[^>]*\/>/.test(cleaned)) throw new Error("Bank letter sheet has no page margins to place the paper after.");
+  // Schema order: ... pageMargins, pageSetup, headerFooter, ... ignoredErrors.
+  entry.content = new TextEncoder().encode(cleaned.replace(/(<pageMargins\b[^>]*\/>)/, `$1${setup}`));
+  return XLSX.CFB.write(zip, { fileType: "zip", type: "array" }) as Uint8Array;
 }
 
 /** Build bank letter PDF (tabular salary advice). */
@@ -198,61 +229,74 @@ export async function buildBankLetterPdfBlob(
   const salaryMonth = bankLetterSalaryMonthLabel(month, year);
   const total = totalAmount(employees);
 
-  const pdf = new jsPDF({ orientation: "portrait", unit: "mm", format: "a4" });
+  // Fanfold paper (10 x 12 in), 100%: points throughout. Helvetica is the PDF standard font with Arial's metrics.
+  const pdf = new jsPDF({ orientation: "portrait", unit: "pt", format: [BANK_LETTER_PAPER.widthIn * 72, BANK_LETTER_PAPER.heightIn * 72] });
   const pageW = pdf.internal.pageSize.getWidth();
-  const margin = 14;
+  const pageH = pdf.internal.pageSize.getHeight();
+  const margin = cmToPoints(BANK_LETTER_PAPER.marginSideCm);
+  const topBottom = cmToPoints(BANK_LETTER_PAPER.marginTopBottomCm);
   const usable = pageW - margin * 2;
-  let y = 18;
+  const footerY = pageH - topBottom / 2; // "Page x of y" inside the bottom margin
+  const bottom = pageH - topBottom;
+  const rowH = 15;
+  let y = topBottom + 11;
 
+  /** Start a new page when `need` points do not fit above the bottom margin. */
   const ensureSpace = (need: number) => {
-    const pageH = pdf.internal.pageSize.getHeight();
-    if (y + need > pageH - 16) {
+    if (y + need > bottom) {
       pdf.addPage();
-      y = 18;
+      y = topBottom + 11;
       return true;
     }
     return false;
   };
 
   pdf.setFont("helvetica", "bold");
-  pdf.setFontSize(14);
+  pdf.setFontSize(11);
   pdf.text("BANK SALARY LETTER", margin, y);
-  y += 8;
+  y += 18;
 
   pdf.setFont("helvetica", "normal");
   pdf.setFontSize(10);
   pdf.text(`DATE: ${letterDate}`, margin, y);
-  y += 6;
+  y += 15;
   pdf.text(`Salary for the month of ${salaryMonth}.`, margin, y);
-  y += 10;
+  y += 22;
 
+  const fixed = 36 + 70 + 150 + 120;
   const cols = [
-    { title: "Sr", w: 12 },
-    { title: "Emp ID", w: 28 },
-    { title: "Employee Name", w: 55 },
-    { title: "Account Number", w: 42 },
-    { title: "Amount (Rs.)", w: usable - 12 - 28 - 55 - 42 },
+    { title: "Sr", w: 36 },
+    { title: "Emp ID", w: 70 },
+    { title: "Employee Name", w: usable - fixed },
+    { title: "Account Number", w: 150 },
+    { title: "Amount (Rs.)", w: 120 },
   ];
 
+  // Column headings: repeated at the top of every page, a thin rule underneath, no shading.
   const drawHeader = () => {
-    pdf.setFillColor(226, 232, 240);
-    pdf.rect(margin, y - 4, usable, 7, "F");
     pdf.setFont("helvetica", "bold");
-    pdf.setFontSize(8);
+    pdf.setFontSize(10);
     let x = margin;
-    for (const c of cols) {
-      pdf.text(c.title, x + 1, y);
+    cols.forEach((c, ci) => {
+      if (ci === 4) pdf.text(c.title, x + c.w - 2, y, { align: "right" });
+      else pdf.text(c.title, x + 2, y);
       x += c.w;
-    }
-    y += 6;
+    });
+    pdf.setDrawColor(0, 0, 0);
+    pdf.setLineWidth(0.5);
+    pdf.line(margin, y + 4, margin + usable, y + 4);
+    y += rowH + 2;
     pdf.setFont("helvetica", "normal");
   };
 
   drawHeader();
 
-  pdf.setFontSize(8);
+  // Total line + the closing sentence: kept on the same page as the last employee row.
+  const closingH = 8 + rowH + 22;
+  pdf.setFontSize(10);
   employees.forEach((e, i) => {
-    if (ensureSpace(8)) drawHeader();
+    const isLast = i === employees.length - 1;
+    if (ensureSpace(isLast ? rowH + closingH : rowH)) drawHeader();
     const values = [
       String(i + 1),
       e.employeeCode,
@@ -264,27 +308,38 @@ export async function buildBankLetterPdfBlob(
     values.forEach((val, ci) => {
       const col = cols[ci];
       const align = ci === 4 ? "right" : "left";
-      const textX = align === "right" ? x + col.w - 1 : x + 1;
-      const clipped = pdf.splitTextToSize(val, col.w - 2);
+      const textX = align === "right" ? x + col.w - 2 : x + 2;
+      // One line per row: a row never splits or grows.
+      const clipped = pdf.splitTextToSize(val, col.w - 4);
       pdf.text(clipped[0] ?? "", textX, y, { align: align as "left" | "right" });
       x += col.w;
     });
-    y += 5.5;
+    y += rowH;
   });
 
-  ensureSpace(16);
-  y += 2;
-  pdf.setDrawColor(148, 163, 184);
+  ensureSpace(closingH);
+  y -= 6;
+  pdf.setDrawColor(0, 0, 0);
+  pdf.setLineWidth(0.5);
   pdf.line(margin, y, margin + usable, y);
-  y += 6;
+  y += 14;
   pdf.setFont("helvetica", "bold");
-  pdf.setFontSize(10);
-  pdf.text("Total", margin + usable - 50, y, { align: "right" });
-  pdf.text(formatBankLetterAmount(total), margin + usable - 1, y, { align: "right" });
-  y += 10;
+  pdf.setFontSize(11);
+  pdf.text("Total", margin + usable - cols[4].w - 10, y, { align: "right" });
+  pdf.text(formatBankLetterAmount(total), margin + usable - 2, y, { align: "right" });
+  y += 22;
   pdf.setFont("helvetica", "normal");
   pdf.setFontSize(10);
   pdf.text(`For Rs. ${formatBankLetterAmount(total)} /- drawn in your favour.`, margin, y);
+
+  // "Page x of y" on every page.
+  const pages = pdf.getNumberOfPages();
+  pdf.setFont("helvetica", "normal");
+  pdf.setFontSize(10);
+  for (let p = 1; p <= pages; p++) {
+    pdf.setPage(p);
+    pdf.text(`Page ${p} of ${pages}`, pageW / 2, footerY, { align: "center" });
+  }
 
   return pdf.output("blob");
 }

@@ -3,6 +3,7 @@
 namespace App\Services;
 
 use App\Support\PayrollLabels;
+use App\Support\PrintPaper;
 use App\Support\SpreadsheetLayout;
 use Illuminate\Support\Facades\DB;
 use PhpOffice\PhpSpreadsheet\Cell\Coordinate;
@@ -11,6 +12,7 @@ use PhpOffice\PhpSpreadsheet\Spreadsheet;
 use PhpOffice\PhpSpreadsheet\Style\Alignment;
 use PhpOffice\PhpSpreadsheet\Style\Fill;
 use PhpOffice\PhpSpreadsheet\Style\NumberFormat;
+use PhpOffice\PhpSpreadsheet\Worksheet\PageSetup;
 use PhpOffice\PhpSpreadsheet\Worksheet\Worksheet;
 use PhpOffice\PhpSpreadsheet\Writer\Xlsx;
 
@@ -69,6 +71,57 @@ final class PostPayrollDownloadService
         'Quarter Rent' => ['quarter_rent_amount'], 'HPL+EOL' => ['hpl_amount', 'eol_amount'],
         'Custom Deductions' => ['@custom_deductions'], 'TOT.DED.' => ['total_deductions'],
     ];
+
+    /**
+     * Paybill column => the Payroll Fields keys it shows. A column is left out when "Show in Excel exports" is unticked for ALL of its
+     * fields; its amount then moves into the catch-all "Custom Earnings" / "Custom Deductions" column, so the row still adds up.
+     */
+    public const PAYBILL_FIELD_KEYS = [
+        'Basic' => ['gross_basic'], 'D.A.' => ['da'], 'H.R.A.' => ['hra'], 'UNIFORM' => ['uniform_allowance'], 'EWA' => ['extra_work_allowance'],
+        'Trpt.' => ['transport'], 'Medical' => ['medical'], 'DA Arrs.' => ['da_arrears', 'transport_arrears'], 'T.Fees.' => ['education_allowance'],
+        'NDA' => ['night_allowance'], 'Encash' => ['encashment'],
+        'I.T.' => ['income_tax'], 'P.T.' => ['professional_tax'], 'L.I.C.' => ['lic'], 'PF(C)' => ['cpf'], 'PF(V)' => ['vpf'], 'PF(L)' => ['pf_loan'],
+        'P.O.' => ['post_office'], 'CR.SOCY' => ['credit_society'], 'Veh.' => ['vehicle_charge'], 'Elec.' => ['electricity'], 'Water' => ['water'],
+        'Mess' => ['mess'], 'HOR' => ['loan_recovery'], 'WEL' => ['welfare'], 'OTHER' => ['other_deduction'],
+        PayrollLabels::CPF_ARREARS => ['cpf_arrears'], 'Quarter Rent' => ['quarter_rent'], 'HPL+EOL' => ['hpl', 'eol'],
+    ];
+
+    /** Field keys with "Show in Excel exports" unticked (Settings > Payroll Fields). Paybill and Division-Wise honour it; TDS Data and CPF / VPF keep their fixed layouts. @return list<string> */
+    public function hiddenExcelFieldKeys(string $companyId): array
+    {
+        if (! \Illuminate\Support\Facades\Schema::hasColumn('cirt_payroll_field_definitions', 'show_in_excel_exports')) return [];
+
+        return DB::table('cirt_payroll_field_definitions')->where('company_id', $companyId)->where('show_in_excel_exports', false)->pluck('field_key')->map(fn ($k) => (string) $k)->all();
+    }
+
+    /**
+     * Paybill columns after "Show in Excel exports": [visible earnings, visible deductions, hidden earning columns (to fold), hidden deduction columns (to fold)].
+     *
+     * @param  list<string>  $hiddenFieldKeys
+     * @return array{0: array<string, ?list<string>>, 1: array<string, ?list<string>>, 2: array<string, list<string>>, 3: array<string, list<string>>}
+     */
+    public static function paybillColumns(array $hiddenFieldKeys = []): array
+    {
+        $isHidden = static function (string $label) use ($hiddenFieldKeys): bool {
+            $keys = self::PAYBILL_FIELD_KEYS[$label] ?? null;
+
+            return $keys !== null && array_diff($keys, $hiddenFieldKeys) === [];
+        };
+        $split = static function (array $columns) use ($isHidden): array {
+            $visible = [];
+            $folded = [];
+            foreach ($columns as $label => $keys) {
+                if ($isHidden((string) $label)) $folded[$label] = $keys;
+                else $visible[$label] = $keys;
+            }
+
+            return [$visible, $folded];
+        };
+        [$earn, $foldEarn] = $split(self::PAYBILL_EARNINGS);
+        [$ded, $foldDed] = $split(self::PAYBILL_DEDUCTIONS);
+
+        return [$earn, $ded, $foldEarn, $foldDed];
+    }
 
     /** @return list<string> paybill columns that have no payroll source field */
     public static function paybillColumnsWithoutSource(): array
@@ -221,6 +274,7 @@ final class PostPayrollDownloadService
     {
         $path = tempnam(sys_get_temp_dir(), 'cirt_dl_').'.xlsx';
         (new Xlsx($wb))->save($path);
+        $this->applyCustomPaper($wb, $path);
 
         return $path;
     }
@@ -424,7 +478,11 @@ final class PostPayrollDownloadService
      * @param  list<string>  $settingsNames  division names from Settings
      * @return array{headers: list<string>, rows: list<list<mixed>>, totals: list<mixed>, moneyColumns: list<int>, kinds: list<string>, divisions: array<string, array<string, float|int>>}
      */
-    public function divisionWiseTable(array $rows, array $settingsNames = []): array
+    /**
+     * @param  list<string>  $settingsNames
+     * @param  list<string>  $hiddenFieldKeys  "Show in Excel exports" unticked: the CPF / DA CPF / Total CPF columns follow their fields (Gross, Deductions and Net are totals and always stay)
+     */
+    public function divisionWiseTable(array $rows, array $settingsNames = [], array $hiddenFieldKeys = []): array
     {
         $headers = self::DIVISION_WISE_HEADERS;
         SpreadsheetLayout::assertHeaders($headers, 'Division-Wise Salary');
@@ -484,7 +542,28 @@ final class PostPayrollDownloadService
         $totals = $rows === [] ? array_fill(0, count($headers), null)
             : ['Grand Total', '', $countText($rows), '', null, '', null, '', $grand['gross'], $grand['ded'], $grand['net'], $grand['cpf'], $grand['dacpf'], $grand['totalcpf']];
 
+        $drop = self::divisionColumnsToDrop($hiddenFieldKeys);
+        if ($drop !== []) {
+            $keep = fn (array $list): array => array_values(array_filter($list, fn ($i) => ! in_array($i, $drop, true), ARRAY_FILTER_USE_KEY));
+            $money = [];
+            foreach (self::DIVISION_WISE_MONEY as $i) if (! in_array($i, $drop, true)) $money[] = $i - count(array_filter($drop, fn ($d) => $d < $i));
+            return ['headers' => $keep($headers), 'rows' => array_map($keep, $out), 'totals' => $keep($totals), 'moneyColumns' => $money, 'kinds' => $kinds, 'divisions' => $divisions];
+        }
+
         return ['headers' => $headers, 'rows' => $out, 'totals' => $totals, 'moneyColumns' => self::DIVISION_WISE_MONEY, 'kinds' => $kinds, 'divisions' => $divisions];
+    }
+
+    /** 0-based Division-Wise columns left out: CPF (field cpf), DA CPF (cpf_arrears / da_cpf), Total CPF (when either is). @param list<string> $hiddenFieldKeys @return list<int> */
+    public static function divisionColumnsToDrop(array $hiddenFieldKeys): array
+    {
+        $cpf = in_array('cpf', $hiddenFieldKeys, true);
+        $daCpf = in_array('cpf_arrears', $hiddenFieldKeys, true) || in_array('da_cpf', $hiddenFieldKeys, true);
+        $drop = [];
+        if ($cpf) $drop[] = 11;
+        if ($daCpf) $drop[] = 12;
+        if ($cpf || $daCpf) $drop[] = 13;
+
+        return $drop;
     }
 
     /**
@@ -493,9 +572,10 @@ final class PostPayrollDownloadService
      *
      * @param  list<string>  $settingsNames
      */
-    public function buildDivisionWise(array $rows, ?int $ym = null, array $settingsNames = []): Spreadsheet
+    public function buildDivisionWise(array $rows, ?int $ym = null, array $settingsNames = [], array $hiddenFieldKeys = []): Spreadsheet
     {
-        $t = $this->divisionWiseTable($rows, $settingsNames);
+        $t = $this->divisionWiseTable($rows, $settingsNames, $hiddenFieldKeys);
+        $lastCol = Coordinate::stringFromColumnIndex(count($t['headers']));
         $wb = new Spreadsheet;
         $ws = $wb->getActiveSheet()->setTitle('Division-Wise');
         foreach ($t['headers'] as $i => $label) $ws->setCellValue([$i + 1, 1], $label);
@@ -503,15 +583,15 @@ final class PostPayrollDownloadService
         foreach ($t['rows'] as $n => $values) {
             $this->writeDivisionWiseRow($ws, $line, $values);
             if ($t['kinds'][$n] === 'subtotal') {
-                $ws->getStyle("A{$line}:N{$line}")->getFont()->setBold(true);
-                $ws->getStyle("A{$line}:N{$line}")->getFill()->setFillType(Fill::FILL_SOLID)->getStartColor()->setRGB('F2F2F2');
+                $ws->getStyle("A{$line}:{$lastCol}{$line}")->getFont()->setBold(true);
+                $ws->getStyle("A{$line}:{$lastCol}{$line}")->getFill()->setFillType(Fill::FILL_SOLID)->getStartColor()->setRGB('F2F2F2');
             }
             $line++;
         }
         if ($rows !== []) {
             $this->writeDivisionWiseRow($ws, $line, $t['totals']);
-            $ws->getStyle("A{$line}:N{$line}")->getFont()->setBold(true);
-            $ws->getStyle("A{$line}:N{$line}")->getFill()->setFillType(Fill::FILL_SOLID)->getStartColor()->setRGB('D9D9D9');
+            $ws->getStyle("A{$line}:{$lastCol}{$line}")->getFont()->setBold(true);
+            $ws->getStyle("A{$line}:{$lastCol}{$line}")->getFill()->setFillType(Fill::FILL_SOLID)->getStartColor()->setRGB('D9D9D9');
         }
         SpreadsheetLayout::finish($ws, [
             'header_row' => 1, 'freeze' => 'D2', 'landscape' => true, 'fit_width' => true,
@@ -521,7 +601,7 @@ final class PostPayrollDownloadService
 
         $months = array_values(array_unique(array_map(fn ($r) => $r['_ym'] ?? 0, $rows)));
         if (count($months) === 1) {
-            $this->divisionSummarySheets($wb, $rows, $ym ?? $months[0], $settingsNames);
+            $this->divisionSummarySheets($wb, $rows, $ym ?? $months[0], $settingsNames, ! in_array('cpf', $hiddenFieldKeys, true));
         }
 
         return $wb;
@@ -542,8 +622,9 @@ final class PostPayrollDownloadService
      *
      * @param  list<string>  $settingsNames
      */
-    private function divisionSummarySheets(Spreadsheet $wb, array $rows, int $ym, array $settingsNames): void
+    private function divisionSummarySheets(Spreadsheet $wb, array $rows, int $ym, array $settingsNames, bool $showCpf = true): void
     {
+        $lastCol = $showCpf ? 'I' : 'G';
         $month = self::monthName($ym);
         $gross = $count = $cpf = $level = [];
         $divisions = [];
@@ -563,9 +644,11 @@ final class PostPayrollDownloadService
         // Sheet 2: Division (gross by category)
         $ws = $wb->createSheet()->setTitle('Division');
         $ws->setCellValue('A1', 'Salary Details for '.$month)->setCellValue('A2', 'Gross Salary');
-        $this->sheetHeader($ws, 3, ['PARTICULAR', ...self::CATEGORIES, 'CPF']);
-        $ws->setCellValue('H4', 'CIRT')->setCellValue('I4', 'CONTRACT');
-        $ws->mergeCells('H3:I3'); // "CPF" spans both sub-columns, so I3 is not a blank header
+        $this->sheetHeader($ws, 3, ['PARTICULAR', ...self::CATEGORIES, ...($showCpf ? ['CPF'] : [])]);
+        if ($showCpf) {
+            $ws->setCellValue('H4', 'CIRT')->setCellValue('I4', 'CONTRACT');
+            $ws->mergeCells('H3:I3'); // "CPF" spans both sub-columns, so I3 is not a blank header
+        }
         $r0 = 5;
         foreach ($divisions as $i => $div) {
             $row = $r0 + $i;
@@ -573,15 +656,15 @@ final class PostPayrollDownloadService
             foreach (self::CATEGORIES as $c => $cat) {
                 $ws->setCellValue(Coordinate::stringFromColumnIndex($c + 2).$row, round($gross[$div][$cat] ?? 0, 2));
             }
-            $ws->setCellValue("H{$row}", round($cpf[$div]['CIRT'] ?? 0, 2))->setCellValue("I{$row}", round($cpf[$div]['CONTRACT'] ?? 0, 2));
+            if ($showCpf) $ws->setCellValue("H{$row}", round($cpf[$div]['CIRT'] ?? 0, 2))->setCellValue("I{$row}", round($cpf[$div]['CONTRACT'] ?? 0, 2));
         }
         $last = $r0 + count($divisions) - 1;
         $tot = $last + 1;
         $ws->setCellValue("A{$tot}", 'TOTAL');
-        foreach (range('B', 'I') as $col) $ws->setCellValue("{$col}{$tot}", "=SUM({$col}{$r0}:{$col}{$last})");
+        foreach (range('B', $lastCol) as $col) $ws->setCellValue("{$col}{$tot}", "=SUM({$col}{$r0}:{$col}{$last})");
         $ws->setCellValue('A'.($tot + 1), 'GRAND TOTAL')->setCellValue('B'.($tot + 1), "=B{$tot}+C{$tot}+D{$tot}+E{$tot}+F{$tot}+G{$tot}");
-        $ws->getStyle("A{$tot}:I".($tot + 1))->getFont()->setBold(true);
-        $ws->getStyle("B{$r0}:I".($tot + 1))->getNumberFormat()->setFormatCode('#,##0');
+        $ws->getStyle("A{$tot}:{$lastCol}".($tot + 1))->getFont()->setBold(true);
+        $ws->getStyle("B{$r0}:{$lastCol}".($tot + 1))->getNumberFormat()->setFormatCode('#,##0');
         SpreadsheetLayout::finish($ws, ['header_row' => 3, 'last_header_row' => 4, 'freeze' => 'B5', 'landscape' => true, 'fit_width' => true, 'wrap_columns' => ['A']]);
 
         // Sheet 3: Count
@@ -814,11 +897,21 @@ final class PostPayrollDownloadService
 
     // ---------------------------------------------------------------- Paybill
 
-    public function buildPaybill(array $rows, int $ym): Spreadsheet
+    /** @param list<string> $hiddenFieldKeys */
+    public function buildPaybill(array $rows, int $ym, array $hiddenFieldKeys = []): Spreadsheet
     {
+        [$earn, $ded, $foldEarn, $foldDed] = self::paybillColumns($hiddenFieldKeys);
+        // One value of a visible column; the catch-all columns also carry the amounts of the columns left out.
+        $cell = static function (array $r, string $label, ?array $keys) use ($foldEarn, $foldDed): float|int|null {
+            $v = $keys === null ? null : round(self::sum($r, $keys), 2);
+            if ($label === 'Custom Earnings' && $foldEarn !== []) $v = round(($v ?? 0) + array_sum(array_map(fn ($k) => round(self::sum($r, $k), 2), $foldEarn)), 2);
+            if ($label === 'Custom Deductions' && $foldDed !== []) $v = round(($v ?? 0) + array_sum(array_map(fn ($k) => round(self::sum($r, $k), 2), $foldDed)), 2);
+
+            return $v;
+        };
         $wb = new Spreadsheet;
         $ws = $wb->getActiveSheet()->setTitle('Paybill');
-        $headers = ['Sr', 'Name', 'Emp.Code', 'CPF No.', 'P Level', 'Basic @', ...array_keys(self::PAYBILL_EARNINGS), ...array_keys(self::PAYBILL_DEDUCTIONS), 'Total Pay', 'Total Deduction', 'Net Pay', 'Remark'];
+        $headers = ['Sr', 'Name', 'Emp.Code', 'CPF No.', 'P Level', 'Basic @', ...array_keys($earn), ...array_keys($ded), 'Total Pay', 'Total Deduction', 'Net Pay', 'Remark'];
         $ws->setCellValue('A1', 'C.I.R.T., PUNE 411 026   Salary for '.strtoupper(self::monthName($ym)));
         $ws->getStyle('A1')->getFont()->setBold(true);
         $this->sheetHeader($ws, 3, $headers);
@@ -826,8 +919,8 @@ final class PostPayrollDownloadService
         foreach ($rows as $i => $r) {
             $m = $r['_master'];
             $vals = [$i + 1, $m['name'] ?? '', $m['employee_code'] ?? '', (string) ($m['cpf_no'] ?? ''),(int) ($r['pay_level'] ?? 0), self::n($r, 'basic_actual')];
-            foreach ([...self::PAYBILL_EARNINGS, ...self::PAYBILL_DEDUCTIONS] as $keys) {
-                $vals[] = $keys === null ? null : round(self::sum($r, $keys), 2);
+            foreach ([...$earn, ...$ded] as $label => $keys) {
+                $vals[] = $cell($r, (string) $label, $keys);
             }
             array_push($vals, self::n($r, 'total_earnings'), self::n($r, 'total_deductions'), self::n($r, 'net_salary'), $r['leave_remarks'] ?? '');
             foreach ($vals as $c => $v) {
@@ -843,32 +936,186 @@ final class PostPayrollDownloadService
             'wrap_columns' => [Coordinate::stringFromColumnIndex(count($headers))],
         ]);
 
+        // The Paybill sheet has ~60 columns: on the fanfold paper it prints PAYBILL_SUMMARY_PAGES_WIDE pages across with the
+        // header row and Sr / Name repeated on every page. Arial 10, no shading.
+        $ws->getStyle('A1:'.$ws->getHighestDataColumn().$ws->getHighestDataRow())->getFont()->setName('Arial')->setSize(10);
+        $ws->getStyle('A3:'.$ws->getHighestDataColumn().'3')->getFill()->setFillType(Fill::FILL_NONE);
+        $this->fanfoldPaybillPage($ws);
+        $ws->getPageSetup()->setFitToPage(true)->setFitToWidth(PrintPaper::PAYBILL_SUMMARY_PAGES_WIDE)->setFitToHeight(0)
+            ->setRowsToRepeatAtTopByStartAndEnd(3, 3)->setColumnsToRepeatAtLeft(['A', 'B']);
+
         // Optional print-style sheet: the three-line block per employee of the legacy paybill.
         $ps = $wb->createSheet()->setTitle('Print');
         $p = 1;
+        $blocks = []; // [title row, total row, label rows] of each employee block, for the print layout below
         foreach ($rows as $i => $r) {
             $m = $r['_master'];
+            $start = $p;
+            $labelRows = [];
             $ps->setCellValue("A{$p}", 'C.I.R.T., PUNE 411 026')->setCellValue("H{$p}", 'Salary for '.strtoupper(self::monthName($ym)));
             $p++;
             $ps->setCellValue("A{$p}", ($i + 1).' '.($m['name'] ?? ''))->setCellValue("H{$p}", 'Emp.Code '.($m['employee_code'] ?? '').'  CPF No.: '.($m['cpf_no'] ?? ''))->setCellValue('K'.$p, 'P_LEVEL : '.(int) ($r['pay_level'] ?? 0));
             $p++;
-            foreach ([array_keys(self::PAYBILL_EARNINGS), array_keys(self::PAYBILL_DEDUCTIONS)] as $set) {
+            foreach ([array_keys($earn), array_keys($ded)] as $set) {
                 foreach (array_chunk($set, 15) as $chunk) {
                     foreach ($chunk as $c => $label) {
                         $ps->setCellValue([$c + 1, $p], $label);
-                        $keys = (self::PAYBILL_EARNINGS + self::PAYBILL_DEDUCTIONS)[$label] ?? null;
-                        $ps->setCellValue([$c + 1, $p + 1], $keys === null ? 0 : round(self::sum($r, $keys), 2));
+                        $keys = ($earn + $ded)[$label] ?? null;
+                        $ps->setCellValue([$c + 1, $p + 1], $cell($r, (string) $label, $keys) ?? 0);
                     }
                     $ps->getStyle("A{$p}:O{$p}")->getFont()->setBold(true);
+                    $labelRows[$p] = max(array_map(fn ($l) => mb_strlen((string) $l), $chunk));
                     $p += 2;
                 }
             }
             $ps->setCellValue("A{$p}", 'Total Pay-'.round(self::n($r, 'total_earnings')).'  Total Deduction-'.round(self::n($r, 'total_deductions'), 2).'  Net Pay - '.round(self::n($r, 'net_salary'), 2));
+            $blocks[] = [$start, $p, $labelRows];
             $p += 2;
         }
 
         SpreadsheetLayout::finish($ps, ['header_row' => 1, 'landscape' => true, 'fit_width' => true]);
+        $this->layoutPaybillPrintSheet($ps, $blocks);
 
         return $wb;
+    }
+
+    /**
+     * Print layout of the "Print" sheet for the dot matrix fanfold paper (layout only: values, labels and order are
+     * untouched). Uniform columns that fit the printable width at 100%; merged name / title / total cells so long text no
+     * longer widens columns; every row PAYBILL_PRINT_ROW_HEIGHT_PT tall, no wrap; a page break after every
+     * PAYBILL_EMPLOYEES_PER_PAGE blocks, so a page holds exactly that many whole blocks and none is split.
+     *
+     * @param  list<array{0: int, 1: int, 2: array<int, int>}>  $blocks  [title row, total row, label row => longest label]
+     */
+    private function layoutPaybillPrintSheet(Worksheet $ps, array $blocks): void
+    {
+        // Uniform width; a column is widened only when one of its amounts would otherwise show #### (an amount of a
+        // crore or more). Real payroll amounts fit, so every column stays at PAYBILL_PRINT_COLUMN_WIDTH.
+        $need = array_fill_keys(range('A', 'O'), (float) PrintPaper::PAYBILL_PRINT_COLUMN_WIDTH);
+        foreach ($ps->getCellCollection()->getCoordinates() as $coord) {
+            $col = preg_replace('/\d+/', '', $coord);
+            $value = isset($need[$col]) ? $ps->getCell($coord)->getValue() : null;
+            if (is_int($value) || is_float($value)) {
+                $need[$col] = max($need[$col], mb_strlen(SpreadsheetLayout::renderedText($ps, $coord)) + 1);
+            }
+        }
+        foreach ($need as $col => $width) {
+            $ps->getColumnDimension($col)->setAutoSize(false)->setWidth($width);
+        }
+        $font = fn (string $range, int $size, bool $bold) => $ps->getStyle($range)->getFont()->setName('Arial')->setSize($size)->setBold($bold);
+        $height = PrintPaper::PAYBILL_PRINT_ROW_HEIGHT_PT;
+        $last = 0;
+
+        foreach ($blocks as $n => [$title, $total, $labelRows]) {
+            $name = $title + 1;
+            $ps->mergeCells("A{$title}:G{$title}")->mergeCells("H{$title}:O{$title}");
+            $font("A{$title}:O{$title}", 11, true);
+
+            $ps->mergeCells("A{$name}:G{$name}")->mergeCells("H{$name}:J{$name}")->mergeCells("K{$name}:O{$name}");
+            $font("A{$name}:O{$name}", 12, true);
+            $ps->getStyle("A{$name}:O{$name}")->getAlignment()->setHorizontal(Alignment::HORIZONTAL_LEFT);
+
+            foreach (array_keys($labelRows) as $row) {
+                $font("A{$row}:O{$row}", PrintPaper::PAYBILL_PRINT_LABEL_PT, true);
+                $ps->getStyle("A{$row}:O{$row}")->getAlignment()->setWrapText(false); // one line: wrap would grow the row
+                // A label wider than its column ("Quarter Rent", "Custom Earnings", "Custom Deductions") is set one point
+                // smaller and, only if still too wide, shrunk to its own cell, so the next label never cuts it off.
+                foreach (range('A', 'O') as $col) {
+                    if (mb_strlen((string) $ps->getCell($col.$row)->getValue()) > PrintPaper::PAYBILL_PRINT_LONG_LABEL_CHARS) {
+                        $font($col.$row, PrintPaper::PAYBILL_PRINT_LONG_LABEL_PT, true);
+                        $ps->getStyle($col.$row)->getAlignment()->setShrinkToFit(true);
+                    }
+                }
+                $font('A'.($row + 1).':O'.($row + 1), 11, false);
+                // Labels are text (left) and amounts are numbers (right by default): left-align both rows so every
+                // amount starts directly under its label on the printout.
+                $ps->getStyle("A{$row}:O".($row + 1))->getAlignment()->setHorizontal(Alignment::HORIZONTAL_LEFT);
+            }
+
+            $ps->mergeCells("A{$total}:O{$total}");
+            $font("A{$total}:O{$total}", 11, true);
+            $ps->getStyle("A{$total}")->getAlignment()->setHorizontal(Alignment::HORIZONTAL_LEFT);
+
+            for ($r = $title; $r <= $total + 1; $r++) {
+                $ps->getRowDimension($r)->setRowHeight($height);
+            }
+            $last = $total + 1;
+
+            if (($n + 1) % PrintPaper::PAYBILL_EMPLOYEES_PER_PAGE === 0 && $n + 1 < count($blocks)) {
+                $ps->setBreak('A'.($total + 1), Worksheet::BREAK_ROW);
+            }
+        }
+
+        // finish() treated row 1 (employee 1's title) as a header: no shading, and no repeated title row on every page.
+        if ($last > 0) {
+            $ps->getStyle("A1:O{$last}")->getFill()->setFillType(Fill::FILL_NONE);
+        }
+        $this->fanfoldPaybillPage($ps);
+        $setup = $ps->getPageSetup();
+        $setup->setRowsToRepeatAtTop([0, 0]);
+        $setup->setFitToPage(false)->setScale(100); // 100%: nothing shrinks
+    }
+
+    /**
+     * Fanfold paper of the Paybill (PrintPaper): portrait (the 34.54 cm width is already the long side), tractor-hole side
+     * margins, no header / footer space, centred. The custom paper size itself is added when the file is saved.
+     */
+    private function fanfoldPaybillPage(Worksheet $ws): void
+    {
+        $ws->getPageSetup()->setOrientation(PageSetup::ORIENTATION_PORTRAIT)->setHorizontalCentered(true);
+        $side = PrintPaper::cmToInches(PrintPaper::PAYBILL_MARGIN_SIDE_CM);
+        $tb = PrintPaper::cmToInches(PrintPaper::PAYBILL_MARGIN_TOP_BOTTOM_CM);
+        $ws->getPageMargins()->setLeft($side)->setRight($side)->setTop($tb)->setBottom($tb)->setHeader(0)->setFooter(0);
+        $this->customPaper($ws, PrintPaper::PAYBILL_WIDTH_MM, PrintPaper::PAYBILL_HEIGHT_MM);
+    }
+
+    /** @var \WeakMap<Worksheet, array{0: int|float, 1: int|float}>|null sheets that print on a custom paper size (mm) */
+    private ?\WeakMap $customPaper = null;
+
+    private function customPaper(Worksheet $ws, int|float $widthMm, int|float $heightMm): void
+    {
+        $this->customPaper ??= new \WeakMap;
+        $this->customPaper[$ws] = [$widthMm, $heightMm];
+    }
+
+    /**
+     * PhpSpreadsheet writes only the standard paperSize codes. A sheet with a custom paper gets Excel's paperWidth /
+     * paperHeight on its <pageSetup> (they take precedence over paperSize, which is dropped). Without ZipArchive the
+     * file is left as written (standard paper) and a warning is logged, so the download itself never fails.
+     */
+    private function applyCustomPaper(Spreadsheet $wb, string $path): void
+    {
+        $sheets = [];
+        foreach ($wb->getAllSheets() as $i => $sheet) {
+            if ($this->customPaper !== null && isset($this->customPaper[$sheet])) {
+                $sheets['xl/worksheets/sheet'.($i + 1).'.xml'] = $this->customPaper[$sheet];
+            }
+        }
+        if ($sheets === []) {
+            return;
+        }
+        if (! class_exists(\ZipArchive::class)) {
+            \Illuminate\Support\Facades\Log::warning('Export saved without its custom paper size: the PHP zip extension is not loaded.', ['sheets' => array_keys($sheets)]);
+
+            return;
+        }
+        $zip = new \ZipArchive;
+        if ($zip->open($path) !== true) {
+            throw new \RuntimeException('Cannot reopen the export to set its paper size.');
+        }
+        foreach ($sheets as $entry => [$w, $h]) {
+            $xml = $zip->getFromName($entry);
+            if ($xml === false || ! preg_match('/<pageSetup\b[^>]*\/>/', $xml)) {
+                $zip->close();
+                throw new \RuntimeException("Export sheet {$entry} has no page setup to set the paper size on.");
+            }
+            $xml = preg_replace_callback('/<pageSetup\b([^>]*)\/>/', function ($m) use ($w, $h) {
+                $attrs = preg_replace('/\s(paperSize|paperWidth|paperHeight)="[^"]*"/', '', $m[1]);
+
+                return '<pageSetup paperWidth="'.$w.'mm" paperHeight="'.$h.'mm"'.$attrs.'/>';
+            }, $xml, 1);
+            $zip->addFromString($entry, $xml);
+        }
+        $zip->close();
     }
 }

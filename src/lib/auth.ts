@@ -58,7 +58,8 @@ export function getCookieOptions() {
   const maxAge = Number.isFinite(configured) && configured > 0 ? configured : 60 * 60 * 8;
   return {
     httpOnly: true,
-    secure: isProd,
+    // COOKIE_SECURE=false lets a plain-HTTP site (e.g. http://192.168.10.5:8081) keep its cookies; unset follows NODE_ENV.
+    secure: process.env.COOKIE_SECURE ? process.env.COOKIE_SECURE.trim().toLowerCase() === "true" : isProd,
     sameSite: "lax" as const,
     path: "/",
     maxAge,

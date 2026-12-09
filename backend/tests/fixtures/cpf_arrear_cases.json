@@ -1,0 +1,19 @@
+{
+ "rule": "CPF Arr = ROUND(12% x (DA arrears + TR arrears)), rounded once on the total (0.50 up); 0 for a non-member. Net Arrears = Gross - CPF Arr. Source: DA_ARREARS 60% TO 63% W.E.F. 01.07.2026 TO 30.09.2026.",
+ "cases": [
+  { "name": "Punjabi (statement)", "da": 7749, "tr": 324, "member": true, "cpfArrear": 969, "netArrear": 7104 },
+  { "name": "Dhanave (statement)", "da": 5769, "tr": 324, "member": true, "cpfArrear": 731, "netArrear": 5362 },
+  { "name": "Aditya Kumar (statement)", "da": 4284, "tr": 324, "member": true, "cpfArrear": 553, "netArrear": 4055 },
+  { "name": "Mandavgade (statement)", "da": 1953, "tr": 123, "member": true, "cpfArrear": 249, "netArrear": 1827 },
+  { "name": "Devendra Singh, GPF subscriber", "da": 16443, "tr": 0, "member": false, "cpfArrear": 0, "netArrear": 16443 },
+  { "name": "DA only", "da": 1923, "tr": 0, "member": true, "cpfArrear": 231, "netArrear": 1692 },
+  { "name": "TR only", "da": 0, "tr": 324, "member": true, "cpfArrear": 39, "netArrear": 285 },
+  { "name": "no arrears", "da": 0, "tr": 0, "member": true, "cpfArrear": 0, "netArrear": 0 },
+  { "name": "12% of 1205 = 144.60 -> 145", "da": 1205, "tr": 0, "member": true, "cpfArrear": 145, "netArrear": 1060 },
+  { "name": "paise: gross 1029.17 -> 1029 first, 12% = 123.48 -> 123", "da": 1029.17, "tr": 0, "member": true, "cpfArrear": 123, "netArrear": 906 },
+  { "name": "12% of 2125 = 255.00 exactly", "da": 2000, "tr": 125, "member": true, "cpfArrear": 255, "netArrear": 1870 },
+  { "name": "12% of 1379 = 165.48 -> 165", "da": 1379, "tr": 0, "member": true, "cpfArrear": 165, "netArrear": 1214 },
+  { "name": "paise: gross 1012.50 -> 1013 (half up), 12% = 121.56 -> 122", "da": 1012.5, "tr": 0, "member": true, "cpfArrear": 122, "netArrear": 891 },
+  { "name": "large", "da": 100000000, "tr": 50000000, "member": true, "cpfArrear": 18000000, "netArrear": 132000000 }
+ ]
+}
