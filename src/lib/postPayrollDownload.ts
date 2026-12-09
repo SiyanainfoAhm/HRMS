@@ -22,6 +22,12 @@ export const POST_PAYROLL_REPORTS: ReadonlyArray<{
   },
 ];
 
+/** "2026-11" -> "November 2026" */
+function monthLabel(ym: string): string {
+  const [y, m] = ym.split("-").map(Number);
+  return `${new Date(Date.UTC(y, m - 1, 1)).toLocaleString("en-GB", { month: "long", timeZone: "UTC" })} ${y}`;
+}
+
 /** "2026-09" -> { year: "2026", month: "9" } */
 function splitYm(ym: string): { year: string; month: string } {
   const [y, m] = ym.split("-");
@@ -99,7 +105,11 @@ export async function downloadPostPayrollReport(
   const res = await fetchFn(postPayrollReportUrl(type, ym, toYm));
   if (!res.ok) {
     const data = await res.json().catch(() => ({}));
-    throw new Error(data?.message || data?.error || "Could not create the file.");
+    const fallback =
+      type === "retirement-benefits" && res.status === 404
+        ? `No employee was deactivated in ${monthLabel(ym)}, so there is no gratuity / leave encashment to download.`
+        : "Could not create the file.";
+    throw new Error(data?.message || data?.error || fallback);
   }
   const blob = await res.blob();
   const name = fileNameFromDisposition(res.headers.get("content-disposition"), `${type}_${ym.replace("-", "")}.xlsx`);

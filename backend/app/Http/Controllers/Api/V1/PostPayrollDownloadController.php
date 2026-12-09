@@ -39,7 +39,7 @@ final class PostPayrollDownloadController extends Controller
         $month = (int) $d['month'];
         $benefits = app(\App\Services\RetirementBenefitService::class);
         $rows = $benefits->rowsForMonth((string) $request->user()->company_id, $year, $month);
-        abort_if($rows === [], 404, 'No employee was deactivated with gratuity / leave encashment in '.date('F Y', strtotime(sprintf('%04d-%02d-01', $year, $month))).'.');
+        abort_if($rows === [], 404, 'No employee was deactivated in '.date('F Y', strtotime(sprintf('%04d-%02d-01', $year, $month))).', so there is no gratuity / leave encashment to download.');
         $name = sprintf('Gratuity_Leave_Encashment_%04d%02d.xlsx', $year, $month);
 
         return response()->download($this->service->save($benefits->buildWorkbook($rows, $year, $month)), $name, [

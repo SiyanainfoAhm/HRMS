@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useMemo, useState, type ReactNode } from "react";
+import { Loader2 } from "lucide-react";
 import { Button } from "@/components/ui/Button";
 import { DatePickerField } from "@/components/ui/DatePickerField";
 import { FormField } from "@/components/ui/FormField";
@@ -126,11 +127,13 @@ export function DeactivateEmployeeDialog({
   useEffect(() => {
     if (!open || !masterId || !date || leaveErr || overrides === null) {
       if (!date || !open) setCalc(null);
+      setCalcLoading(false);
       return;
     }
     const ctrl = new AbortController();
+    // Show the loader straight away (also during the typing debounce), not only once the request starts.
+    setCalcLoading(true);
     const t = window.setTimeout(async () => {
-      setCalcLoading(true);
       try {
         const q = new URLSearchParams({ deactivation_date: date, earned_leave_days: String(leaveDays) });
         for (const [k, v] of Object.entries(JSON.parse(overridesKey) as Record<string, number>)) q.set(k, String(v));
@@ -144,7 +147,8 @@ export function DeactivateEmployeeDialog({
         setCalc(null);
         setCalcError(e instanceof Error ? e.message : "Could not calculate gratuity.");
       } finally {
-        setCalcLoading(false);
+        // A superseded request must not hide the loader of the request that replaced it.
+        if (!ctrl.signal.aborted) setCalcLoading(false);
       }
     }, 300);
     return () => {
@@ -268,8 +272,24 @@ export function DeactivateEmployeeDialog({
         {!date ? (
           <p className="text-xs text-slate-500">Choose the deactivation date to see the gratuity and leave encashment.</p>
         ) : null}
+        {calcLoading && !calc ? (
+          <div
+            className="flex items-center justify-center gap-2 rounded-lg border border-slate-200 bg-slate-50/80 p-6 text-sm text-slate-600"
+            role="status"
+            aria-live="polite"
+          >
+            <Loader2 className="h-5 w-5 animate-spin text-brand-blue" aria-hidden />
+            Calculating gratuity and leave encashment…
+          </div>
+        ) : null}
         {calc ? (
-          <div className="space-y-3 rounded-lg border border-slate-200 bg-slate-50/80 p-3 text-sm" aria-live="polite">
+          <div className="space-y-3 rounded-lg border border-slate-200 bg-slate-50/80 p-3 text-sm" aria-live="polite" aria-busy={calcLoading}>
+            {calcLoading ? (
+              <p className="flex items-center gap-2 text-xs font-medium text-brand-blue" role="status">
+                <Loader2 className="h-4 w-4 animate-spin" aria-hidden />
+                Recalculating…
+              </p>
+            ) : null}
             <div className="flex items-start justify-between gap-3">
               <p className="text-xs text-slate-600">
                 Calculated from Payroll Master. Any value can be changed; the amounts that depend on it are recalculated.

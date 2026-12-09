@@ -317,10 +317,16 @@ class RetirementBenefitService
         return $rows;
     }
 
-    public const COLUMNS = [
+    /** Gratuity tab (A..N). */
+    public const GRATUITY_COLUMNS = [
         'Sl. No.', 'Emp Code', 'Employee Name', 'Designation', 'Date of Joining', 'Deactivation Date', 'Reason',
-        'Service (Y-M-D)', 'Years for Gratuity', 'Last Basic', 'DA %', 'DA', 'Basic + DA',
-        'Gratuity', 'Earned Leave Days', 'Leave Encashment', 'Total', 'Edited by user',
+        'Service (Y-M-D)', 'Years for Gratuity', 'Last Basic', 'DA %', 'DA', 'Basic + DA', 'Gratuity',
+    ];
+
+    /** Leave Encashment tab (A..M). */
+    public const LEAVE_COLUMNS = [
+        'Sl. No.', 'Emp Code', 'Employee Name', 'Designation', 'Date of Joining', 'Deactivation Date', 'Reason',
+        'Last Basic', 'DA %', 'DA', 'Basic + DA', 'Earned Leave Days', 'Leave Encashment',
     ];
 
     /** Stored edited_fields JSON -> "Years for gratuity, Gratuity" (empty when nothing was typed over). */
@@ -331,24 +337,80 @@ class RetirementBenefitService
         return implode(', ', array_map(static fn ($k) => self::EDITABLE[$k] ?? (string) $k, $keys));
     }
 
-    /** @param list<object> $rows */
+    /**
+     * Two tabs: Gratuity and Leave Encashment. Every cell is a plain value (no formulas, no formula text).
+     *
+     * @param  list<object>  $rows
+     */
     public function buildWorkbook(array $rows, int $year, int $month): Spreadsheet
     {
+        $monthLabel = date('F Y', strtotime(sprintf('%04d-%02d-01', $year, $month)));
         $wb = new Spreadsheet;
-        $ws = $wb->getActiveSheet()->setTitle('Retirement Benefits');
-        $ws->setCellValue('A1', 'Gratuity and Leave Encashment - '.date('F Y', strtotime(sprintf('%04d-%02d-01', $year, $month))));
+
+        $gratuity = $wb->getActiveSheet()->setTitle('Gratuity');
+        $this->fillTab($gratuity, 'Gratuity - '.$monthLabel, self::GRATUITY_COLUMNS, $rows, function (object $r): array {
+            return [
+                'H' => sprintf('%dy %dm %dd', $r->service_years, $r->service_months, $r->service_days),
+                'I' => (int) $r->gratuity_years,
+                'J' => (float) $r->last_basic,
+                'K' => (float) $r->da_percent / 100,
+                'L' => (float) $r->da_amount,
+                'M' => (float) $r->last_basic + (float) $r->da_amount,
+                'N' => (int) $r->gratuity_amount,
+            ];
+        }, ['N'], [
+            'J:N' => SpreadsheetLayout::FORMAT_INTEGER,
+        ], 'K');
+
+        $leave = $wb->createSheet()->setTitle('Leave Encashment');
+        $this->fillTab($leave, 'Leave Encashment - '.$monthLabel, self::LEAVE_COLUMNS, $rows, function (object $r): array {
+            return [
+                'H' => (float) $r->last_basic,
+                'I' => (float) $r->da_percent / 100,
+                'J' => (float) $r->da_amount,
+                'K' => (float) $r->last_basic + (float) $r->da_amount,
+                'L' => (float) $r->earned_leave_days,
+                'M' => round((float) $r->leave_encashment_amount, 2),
+            ];
+        }, ['M'], [
+            'H:K' => SpreadsheetLayout::FORMAT_INTEGER,
+            'L:L' => '0.##',
+            'M:M' => '#,##0.00',   // leave encashment keeps paise
+        ], 'I');
+
+        $wb->setActiveSheetIndex(0);
+
+        return $wb;
+    }
+
+    /**
+     * @param  list<string>  $columns
+     * @param  list<object>  $rows
+     * @param  callable(object): array<string, mixed>  $tabValues  values from column H on, keyed by column letter
+     * @param  list<string>  $totalColumns
+     * @param  array<string, string>  $formats  "J:N" => number format
+     */
+    private function fillTab(
+        \PhpOffice\PhpSpreadsheet\Worksheet\Worksheet $ws,
+        string $title,
+        array $columns,
+        array $rows,
+        callable $tabValues,
+        array $totalColumns,
+        array $formats,
+        string $percentColumn,
+    ): void {
+        $last = \PhpOffice\PhpSpreadsheet\Cell\Coordinate::stringFromColumnIndex(count($columns));
+        $ws->setCellValue('A1', $title);
         $ws->getStyle('A1')->getFont()->setBold(true)->setSize(13);
-        $ws->setCellValue('A2', 'Gratuity = (Basic + DA) x 15 x years / 26, max Rs 25,00,000.  Leave encashment = (Basic + DA) / 30 x earned leave days (max 300).  Values typed over the calculation are listed under Edited by user.');
-        $header = 4;
-        foreach (self::COLUMNS as $i => $label) {
+        $header = 3;
+        foreach ($columns as $i => $label) {
             $ws->setCellValue([$i + 1, $header], $label);
         }
 
         $line = $header + 1;
-        $totals = ['N' => 0, 'P' => 0.0];
+        $totals = array_fill_keys($totalColumns, 0.0);
         foreach ($rows as $n => $r) {
-            $gratuity = (int) $r->gratuity_amount;
-            $encash = round((float) $r->leave_encashment_amount, 2);
             $ws->setCellValue("A{$line}", $n + 1);
             $ws->setCellValueExplicit("B{$line}", (string) $r->employee_code, \PhpOffice\PhpSpreadsheet\Cell\DataType::TYPE_STRING);
             $ws->setCellValue("C{$line}", (string) $r->employee_name);
@@ -356,44 +418,36 @@ class RetirementBenefitService
             $ws->setCellValue("E{$line}", $r->date_of_joining);
             $ws->setCellValue("F{$line}", $r->deactivation_date);
             $ws->setCellValue("G{$line}", ucfirst((string) $r->reason));
-            $ws->setCellValue("H{$line}", sprintf('%dy %dm %dd', $r->service_years, $r->service_months, $r->service_days));
-            $ws->setCellValue("I{$line}", (int) $r->gratuity_years);
-            $ws->setCellValue("J{$line}", (float) $r->last_basic);
-            $ws->setCellValue("K{$line}", (float) $r->da_percent / 100);
-            $ws->setCellValue("L{$line}", (float) $r->da_amount);
-            $ws->setCellValue("M{$line}", (float) $r->last_basic + (float) $r->da_amount);
-            $ws->setCellValue("N{$line}", $gratuity);
-            $ws->setCellValue("O{$line}", (float) $r->earned_leave_days);
-            $ws->setCellValue("P{$line}", $encash);
-            $ws->setCellValue("Q{$line}", round($gratuity + $encash, 2));
-            $ws->setCellValue("R{$line}", self::editedLabels($r->edited_fields ?? null));
-            $totals['N'] += $gratuity;
-            $totals['P'] += $encash;
+            foreach ($tabValues($r) as $col => $value) {
+                $ws->setCellValue("{$col}{$line}", $value);
+                if (array_key_exists($col, $totals)) {
+                    $totals[$col] += (float) $value;
+                }
+            }
             $line++;
         }
         if ($rows !== []) {
             $ws->setCellValue("A{$line}", 'Total');
-            $ws->setCellValue("N{$line}", $totals['N']);
-            $ws->setCellValue("P{$line}", round($totals['P'], 2));
-            $ws->setCellValue("Q{$line}", round($totals['N'] + $totals['P'], 2));
-            $ws->getStyle("A{$line}:R{$line}")->getFont()->setBold(true);
+            foreach ($totals as $col => $sum) {
+                $ws->setCellValue("{$col}{$line}", round($sum, 2));
+            }
+            $ws->getStyle("A{$line}:{$last}{$line}")->getFont()->setBold(true);
         } else {
-            $ws->setCellValue("A{$line}", 'No employee was deactivated with gratuity / leave encashment in this month.');
+            $ws->setCellValue("A{$line}", 'No employee was deactivated in this month.');
         }
-        // Leave encashment keeps paise; gratuity and the payroll amounts are whole rupees.
-        $ws->getStyle("O".($header + 1).":Q{$line}")->getNumberFormat()->setFormatCode('#,##0.00');
-        $ws->getStyle("J".($header + 1).":N{$line}")->getNumberFormat()->setFormatCode(SpreadsheetLayout::FORMAT_INTEGER);
-        $ws->getStyle("O".($header + 1).":O{$line}")->getNumberFormat()->setFormatCode('0.##');
+        foreach ($formats as $range => $format) {
+            [$from, $to] = explode(':', $range);
+            $ws->getStyle($from.($header + 1).":{$to}{$line}")->getNumberFormat()->setFormatCode($format);
+        }
 
         SpreadsheetLayout::finish($ws, [
             'header_row' => $header,
             'freeze' => 'D'.($header + 1),
             'date_columns' => ['E' => SpreadsheetLayout::FORMAT_DATE, 'F' => SpreadsheetLayout::FORMAT_DATE],
             'text_columns' => ['B'],
-            'percent_columns' => ['K'],
+            'percent_columns' => [$percentColumn],
             'landscape' => true,
             'fit_width' => true,
         ]);
-        return $wb;
     }
 }

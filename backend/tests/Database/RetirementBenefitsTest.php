@@ -124,9 +124,17 @@ final class RetirementBenefitsTest extends DatabaseTestCase
         $this->assertEquals(400000.0, (float) $row->leave_encashment_amount);
         $this->assertSame(['gratuity_years', 'leave_encashment_amount'], json_decode((string) $row->edited_fields, true));
         $this->assertSame('Years for gratuity, Leave encashment', RetirementBenefitService::editedLabels($row->edited_fields));
-        $ws = app(RetirementBenefitService::class)->buildWorkbook([$row], 2026, 12)->getActiveSheet();
-        $this->assertSame('Edited by user', $ws->getCell('R4')->getValue());
-        $this->assertSame('Years for gratuity, Leave encashment', $ws->getCell('R5')->getValue());
+        $book = app(RetirementBenefitService::class)->buildWorkbook([$row], 2026, 12);
+        $gratuity = $book->getSheetByName('Gratuity');
+        $leave = $book->getSheetByName('Leave Encashment');
+        // No "Edited by user" column on either tab: the typed amounts are shown as recorded.
+        $this->assertNotContains('Edited by user', $gratuity->rangeToArray('A3:Z3')[0]);
+        $this->assertNotContains('Edited by user', $leave->rangeToArray('A3:Z3')[0]);
+        $this->assertSame('Gratuity', $gratuity->getCell('N3')->getValue(), 'Gratuity is the last column');
+        $this->assertNull($gratuity->getCell('O3')->getValue());
+        $this->assertSame('Leave Encashment', $leave->getCell('M3')->getValue(), 'Leave Encashment is the last column');
+        $this->assertNull($leave->getCell('N3')->getValue());
+        $this->assertEquals(400000.0, $leave->getCell('M4')->getValue(), 'typed leave encashment as recorded');
     }
 
     public function test_deactivation_date_keeps_the_employee_in_that_months_payroll_only(): void
@@ -230,22 +238,37 @@ final class RetirementBenefitsTest extends DatabaseTestCase
         $res = $this->call('download', '/x', 'GET', ['year' => 2026, 'month' => 12], 'retirement-benefits');
         $this->assertSame(200, $res->getStatusCode());
         $this->assertStringContainsString('Gratuity_Leave_Encashment_202612.xlsx', (string) $res->headers->get('content-disposition'));
-        $ws = IOFactory::load($res->getFile()->getPathname())->getActiveSheet();
-        $this->assertSame(RetirementBenefitService::COLUMNS, array_values(array_filter($ws->rangeToArray('A4:R4')[0], fn ($v) => $v !== null)));
-        $this->assertSame(['T1', 'T2'], [$ws->getCell('B5')->getValue(), $ws->getCell('B6')->getValue()], 'by employee code');
+        $book = IOFactory::load($res->getFile()->getPathname());
+        $this->assertSame(['Gratuity', 'Leave Encashment'], $book->getSheetNames(), 'two tabs');
+        $g = $book->getSheetByName('Gratuity');
+        $l = $book->getSheetByName('Leave Encashment');
+        $this->assertSame(RetirementBenefitService::GRATUITY_COLUMNS, $g->rangeToArray('A3:N3')[0]);
+        $this->assertSame(RetirementBenefitService::LEAVE_COLUMNS, $l->rangeToArray('A3:M3')[0]);
+        $this->assertNotContains('Edited by user', RetirementBenefitService::GRATUITY_COLUMNS);
+        $this->assertNotContains('Edited by user', RetirementBenefitService::LEAVE_COLUMNS);
+        $this->assertNull($g->getCell('A2')->getValue(), 'no formula text under the title');
+        $this->assertNull($l->getCell('A2')->getValue(), 'no formula text under the title');
+        foreach ([$g, $l] as $ws) {
+            foreach ($ws->getCellCollection()->getCoordinates() as $coord) {
+                $this->assertFalse($ws->getCell($coord)->isFormula(), "{$ws->getTitle()}!{$coord} is a formula");
+            }
+            $this->assertSame(['T1', 'T2'], [$ws->getCell('B4')->getValue(), $ws->getCell('B5')->getValue()], 'by employee code');
+            $this->assertSame('Total', $ws->getCell('A6')->getValue());
+        }
         // T2: gratuity 5,03,576; 1,24,695 / 30 x 100 = 4,15,650
-        $this->assertEquals(503576, $ws->getCell('N6')->getValue());
-        $this->assertEquals(415650.0, $ws->getCell('P6')->getValue());
-        $this->assertSame('#,##0.00', $ws->getStyle('P6')->getNumberFormat()->getFormatCode(), 'leave encashment shows paise');
-        $this->assertSame('Total', $ws->getCell('A7')->getValue());
-        $this->assertEquals((float) $ws->getCell('N5')->getValue() + 503576, $ws->getCell('N7')->getValue());
+        $this->assertEquals(503576, $g->getCell('N5')->getValue());
+        $this->assertEquals((float) $g->getCell('N4')->getValue() + 503576, $g->getCell('N6')->getValue());
+        $this->assertEquals(415650.0, $l->getCell('M5')->getValue());
+        $this->assertEquals(100, $l->getCell('L5')->getValue(), 'earned leave days');
+        $this->assertSame('#,##0.00', $l->getStyle('M5')->getNumberFormat()->getFormatCode(), 'leave encashment shows paise');
+        $this->assertEquals((float) $l->getCell('M4')->getValue() + 415650.0, $l->getCell('M6')->getValue());
 
         try {
             $this->call('download', '/x', 'GET', ['year' => 2026, 'month' => 11], 'retirement-benefits');
             $this->fail('a month with no leavers must be a 404');
         } catch (HttpException $e) {
             $this->assertSame(404, $e->getStatusCode());
-            $this->assertStringContainsString('November 2026', $e->getMessage());
+            $this->assertSame('No employee was deactivated in November 2026, so there is no gratuity / leave encashment to download.', $e->getMessage());
         }
     }
 

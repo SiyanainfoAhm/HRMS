@@ -74,14 +74,22 @@ final class ElectricityTariffServiceTest extends TestCase
         $this->assertSame(4870.0, $bill["total"], "the final deduction is the exact bill (4,869.91) rounded once to the rupee");
     }
 
-    public function test_zero_units_still_applies_fixed_charges(): void
+    public function test_zero_units_is_a_zero_bill_without_fixed_charge_or_duty(): void
     {
         $bill = $this->service->calculateBill(0, $this->april2026Tariff(), true, 'unit_based');
-        $this->assertEqualsWithDelta(130.0, $bill['sthirAakar'], 0.001);
+        $this->assertSame(0.0, (float) $bill['sthirAakar'], 'no Sthir Aakar without consumption');
         $this->assertSame(0.0, (float) $bill['consumptionCharge']);
         $this->assertSame(0.0, (float) $bill['vahanAakar']);
-        $this->assertEqualsWithDelta(200.7, $bill['fuelCharge'], 0.001);
-        $this->assertGreaterThan(0, $bill['total']);
+        $this->assertSame(0.0, (float) $bill['fuelCharge'], 'no flat fuel charge without consumption');
+        $this->assertSame(0.0, (float) $bill['dutyAmount']);
+        $this->assertSame(0.0, (float) $bill['total']);
+
+        $one = $this->service->calculateBill(1, $this->april2026Tariff(), true, 'unit_based');
+        $this->assertEqualsWithDelta(130.0, $one['sthirAakar'], 0.001, 'the fixed charge applies from the first unit');
+        $this->assertGreaterThan(130, $one['total']);
+
+        $fixed = $this->service->calculateBill(0, $this->april2026Tariff(), true, 'manual_fixed', 0, 49);
+        $this->assertSame(49.0, (float) $fixed['total'], 'a Master flat amount with no units is unchanged');
     }
 
     public function test_units_change_and_dynamic_fuel_charge_change_the_authoritative_deduction(): void
