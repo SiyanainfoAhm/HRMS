@@ -5,8 +5,8 @@ Layout inside the zip matches the server (D:\CIRT Payroll): backend\... and fron
 MANIFEST.txt holds the SHA-256 of every file; the server script checks it before copying anything.
 #>
 param(
-    [string]$Repo = 'C:\Users\goura\Desktop\HRMS',
-    [string]$OutZip = 'C:\Users\goura\Desktop\CIRT-RELEASE1-2026-12.zip'
+    [string]$Repo = (Resolve-Path (Join-Path $PSScriptRoot '..\..')).Path,
+    [string]$OutZip = (Join-Path ([Environment]::GetFolderPath('Desktop')) 'CIRT-RELEASE1-2026-12.zip')
 )
 $ErrorActionPreference = 'Stop'
 

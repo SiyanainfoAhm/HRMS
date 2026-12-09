@@ -10,8 +10,8 @@ MANIFEST.txt per file: SHA-256 of the new file, the accepted line-ending-free ha
 server now (git a656bbd = Release 1 as deployed, or HEAD) or NEW, and the path. The server script checks both.
 #>
 param(
-    [string]$Repo = 'C:\Users\goura\Desktop\HRMS',
-    [string]$OutZip = 'C:\Users\goura\Desktop\CIRT-RELEASE2-2026-12.zip',
+    [string]$Repo = (Resolve-Path (Join-Path $PSScriptRoot '..\..')).Path,
+    [string]$OutZip = (Join-Path ([Environment]::GetFolderPath('Desktop')) 'CIRT-RELEASE2-2026-12.zip'),
     [string[]]$BaseCommits = @('a656bbd', 'HEAD')
 )
 $ErrorActionPreference = 'Stop'
