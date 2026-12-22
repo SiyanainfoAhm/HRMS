@@ -95,6 +95,22 @@ export function saveBlob(blob: Blob, name: string): void {
   window.setTimeout(() => URL.revokeObjectURL(url), 10_000);
 }
 
+/**
+ * Gratuity + Leave Encashment Excel of one deactivated employee, saved straight after the Deactivate dialog
+ * (no Run Payroll month needed). Resolves with the saved file name.
+ */
+export async function downloadEmployeeRetirementBenefits(masterId: string, fetchFn: typeof fetch = fetch): Promise<string> {
+  const res = await fetchFn(`/api/payroll/master/${encodeURIComponent(masterId)}/retirement-benefits/download`);
+  if (!res.ok) {
+    const data = await res.json().catch(() => ({}));
+    throw new Error(data?.error || data?.message || "Could not download the gratuity / leave encashment Excel.");
+  }
+  const blob = await res.blob();
+  const name = fileNameFromDisposition(res.headers.get("content-disposition"), "Gratuity_Leave_Encashment.xlsx");
+  saveBlob(blob, name);
+  return name;
+}
+
 /** Downloads one report and resolves with the saved file name. Rejects with the reason shown in the error toast. */
 export async function downloadPostPayrollReport(
   type: PostPayrollReportType,

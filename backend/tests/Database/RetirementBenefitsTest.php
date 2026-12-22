@@ -39,7 +39,7 @@ final class RetirementBenefitsTest extends DatabaseTestCase
         $request = Request::create($uri, $verb, $params);
         $request->setUserResolver(fn () => $this->admin());
         $controller = match ($method) {
-            'deactivate', 'retirementBenefitPreview' => app(PayrollMasterController::class),
+            'deactivate', 'retirementBenefitPreview', 'retirementBenefitDownload' => app(PayrollMasterController::class),
             'runPreview' => app(PayrollController::class),
             'download' => app(PostPayrollDownloadController::class),
         };
@@ -228,6 +228,27 @@ final class RetirementBenefitsTest extends DatabaseTestCase
         }
         $this->assertSame('active', DB::table('cirt_payroll_master')->where('id', $this->emp('T2')['master'])->value('status'));
         $this->assertSame(0, DB::table(RetirementBenefitService::TABLE)->count());
+    }
+
+    public function test_excel_of_one_employee_downloads_right_after_deactivation_without_a_payroll_month(): void
+    {
+        $master = $this->emp('T2')['master'];
+        $none = $this->call('retirementBenefitDownload', '/x', 'GET', [], $master);
+        $this->assertSame(404, $none->getStatusCode(), 'nothing recorded yet');
+
+        // A month with no generated payroll at all.
+        $this->deactivate('T2', ['deactivationDate' => '2027-03-15', 'earnedLeaveDays' => 100]);
+        $this->deactivate('T1', ['deactivationDate' => '2027-03-31', 'earnedLeaveDays' => 0]);
+
+        $res = $this->call('retirementBenefitDownload', '/x', 'GET', [], $master);
+        $this->assertSame(200, $res->getStatusCode());
+        $this->assertStringContainsString('Gratuity_Leave_Encashment_T2_20270315.xlsx', (string) $res->headers->get('content-disposition'));
+        $book = IOFactory::load($res->getFile()->getPathname());
+        $this->assertSame(['Gratuity', 'Leave Encashment'], $book->getSheetNames());
+        foreach ($book->getAllSheets() as $ws) {
+            $this->assertSame('T2', $ws->getCell('B4')->getValue(), 'only this employee');
+            $this->assertSame('Total', $ws->getCell('A5')->getValue());
+        }
     }
 
     public function test_post_payroll_excel_lists_the_months_leavers(): void

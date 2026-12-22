@@ -162,6 +162,7 @@ import {
 import { Modal } from "@/components/ui/Modal";
 import { PaginationControls } from "@/components/ui/PaginationControls";
 import { useDebouncedValue } from "@/hooks/useDebouncedValue";
+import { useRefocusSearch } from "@/hooks/useRefocusSearch";
 import {
   buildPaginatedQuery,
   DEFAULT_PAGE_SIZE,
@@ -3722,6 +3723,9 @@ function PayrollPageContent() {
       setRunning(false);
     }
   }
+
+  // Cursor back in the Run Payroll employee search each time the preview finishes refreshing.
+  useRefocusSearch("run-payroll-search", previewLoading || draftHydrationLoading);
 
   if (!canManage) {
     return null;

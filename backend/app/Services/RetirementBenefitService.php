@@ -301,6 +301,22 @@ class RetirementBenefitService
             ->first();
     }
 
+    /** Latest recorded benefits for one Payroll Master row (by master id, else by its employee), or null. */
+    public function latestForMaster(string $companyId, HrmsPayrollMaster $master): ?object
+    {
+        $row = DB::table(self::TABLE)
+            ->where('company_id', $companyId)
+            ->where('payroll_master_id', (string) $master->id)
+            ->orderByDesc('deactivation_date')
+            ->first();
+        if ($row !== null) {
+            return $row;
+        }
+        $userId = (string) ($master->employee_user_id ?? $master->user_id ?? '');
+
+        return $userId === '' ? null : $this->latestForEmployee($companyId, $userId);
+    }
+
     /** @return list<object> employees whose deactivation date falls in the month, by employee code */
     public function rowsForMonth(string $companyId, int $year, int $month): array
     {

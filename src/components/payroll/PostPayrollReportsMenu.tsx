@@ -14,6 +14,7 @@ import { ArrowLeft, ChevronDown, ClipboardList, Download, FileSpreadsheet, FileT
 import { useToast } from "@/components/ToastProvider";
 import { PeriodMultiSelect } from "@/components/payroll/PeriodMultiSelect";
 import { PeriodReportPreview } from "@/components/payroll/PeriodReportPreview";
+import { MonthInput } from "@/components/ui/MonthInput";
 import { cn } from "@/lib/cn";
 import { formatMonthLabel } from "@/lib/dateInputs";
 import {
@@ -182,6 +183,7 @@ export function PostPayrollReportsMenu({
     const type = reportTypeOf(item.id);
     if (!type) return;
     if (item.flow === "multi-month") setTdsMonths(periods ? defaultSelection(periods, ym) : []);
+    else if (item.flow === "any-month") setSingleYm(ym);
     else setSingleYm(choice.selected);
     setReport(type);
   }
@@ -209,7 +211,7 @@ export function PostPayrollReportsMenu({
         name = await downloadPostPayrollMonths(report, tdsMonths);
         setPreviewOpen(false);
       } else {
-        if (!singleYm) throw new Error("No generated month to download.");
+        if (!singleYm) throw new Error(report === "retirement-benefits" ? "Choose a month." : "No generated month to download.");
         name = await downloadPostPayrollReport(report, singleYm);
       }
       showToast("success", `${name} downloaded.`);
@@ -329,6 +331,12 @@ export function PostPayrollReportsMenu({
         <div>
           <span className="label-field">Months</span>
           <PeriodMultiSelect periods={periods ?? []} selected={tdsMonths} onChange={setTdsMonths} />
+        </div>
+      ) : report === "retirement-benefits" ? (
+        <div>
+          <label className="label-field" htmlFor="post-payroll-any-month">Month of deactivation</label>
+          <MonthInput id="post-payroll-any-month" aria-label="Month of deactivation" value={singleYm} onChange={setSingleYm} required />
+          <p className="mt-1 text-[11px] text-slate-500">Any month: employees deactivated in that month, Run Payroll not needed.</p>
         </div>
       ) : (
         <div>
