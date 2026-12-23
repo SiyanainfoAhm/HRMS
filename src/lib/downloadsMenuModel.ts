@@ -85,8 +85,11 @@ export type PostPayrollMenuContext = {
 };
 
 export type PostPayrollMenuItem = MenuItem & {
-  /** multi-month: opens the month picker (TDS Data); single-month: a month selector limited to generated months. */
-  flow: "multi-month" | "single-month" | "bank-letter";
+  /**
+   * multi-month: opens the month picker (TDS Data); single-month: a month selector limited to generated months;
+   * any-month: a free month-year picker (Gratuity & Leave Encashment comes from deactivations, not from Run Payroll).
+   */
+  flow: "multi-month" | "single-month" | "any-month" | "bank-letter";
 };
 
 export type PostPayrollMenuModel = {
@@ -120,8 +123,9 @@ export function buildPostPayrollMenu(ctx: PostPayrollMenuContext): PostPayrollMe
     label: r.label,
     description: r.description,
     tag: "Excel" as const,
-    disabledReason: reason,
-    flow: r.type === "tds" ? ("multi-month" as const) : ("single-month" as const),
+    // Gratuity & Leave Encashment does not need a generated payroll month: only "busy" blocks it.
+    disabledReason: r.type === "retirement-benefits" ? (ctx.running ? REASON_BUSY : null) : reason,
+    flow: r.type === "tds" ? ("multi-month" as const) : r.type === "retirement-benefits" ? ("any-month" as const) : ("single-month" as const),
   }));
   items.push({
     id: "bank-letter",

@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { useToast } from "@/components/ToastProvider";
+import { useRefocusSearch } from "@/hooks/useRefocusSearch";
 import { CpfCalculationSettingsForm } from "@/components/payroll/CpfCalculationSettingsForm";
 import { Badge } from "@/components/ui/Badge";
 import { Button } from "@/components/ui/Button";
@@ -138,6 +139,8 @@ export function PayrollConfigurationSettings() {
   const [groupFilter, setGroupFilter] = useState<string>("all");
   const [statusFilter, setStatusFilter] = useState<"all" | "active" | "inactive">("all");
   const [search, setSearch] = useState("");
+  // Cursor back in the search box each time the fields finish reloading.
+  useRefocusSearch("payroll-config-search", loading);
   const [dialogOpen, setDialogOpen] = useState(false);
   const [form, setForm] = useState<FieldFormState>(emptyFieldForm());
   const [saving, setSaving] = useState(false);
@@ -443,6 +446,8 @@ export function PayrollConfigurationSettings() {
             <div className="flex flex-wrap items-end gap-3">
               <FormField label="Search" className="min-w-[200px] flex-1 sm:max-w-xs">
                 <Input
+                  id="payroll-config-search"
+                  type="search"
                   placeholder="Label or key…"
                   value={search}
                   onChange={(e) => setSearch(e.target.value)}

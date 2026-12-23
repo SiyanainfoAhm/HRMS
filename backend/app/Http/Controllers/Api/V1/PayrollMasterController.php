@@ -433,6 +433,35 @@ class PayrollMasterController extends Controller
         ]);
     }
 
+    /**
+     * The Gratuity + Leave Encashment Excel of one deactivated employee (their latest recorded deactivation). It is
+     * downloaded straight after the Deactivate dialog and does not need a Run Payroll month.
+     */
+    public function retirementBenefitDownload(Request $request, string $id)
+    {
+        $user = $request->user();
+        if ($denied = $this->assertPayrollMasterAdmin($user)) {
+            return $denied;
+        }
+        $master = HrmsPayrollMaster::findOrFail($id);
+        if ($master->company_id !== $user->company_id) {
+            return response()->json(['error' => 'Forbidden'], 403);
+        }
+        $row = $this->retirementBenefits->latestForMaster((string) $user->company_id, $master);
+        if ($row === null) {
+            return response()->json(['error' => 'No gratuity / leave encashment has been recorded for this employee.'], 404);
+        }
+        $date = substr((string) $row->deactivation_date, 0, 10);
+        $code = preg_replace('/[^A-Za-z0-9_-]+/', '_', (string) $row->employee_code) ?: 'Employee';
+        $name = sprintf('Gratuity_Leave_Encashment_%s_%s.xlsx', $code, str_replace('-', '', $date));
+        $book = $this->retirementBenefits->buildWorkbook([$row], (int) substr($date, 0, 4), (int) substr($date, 5, 2));
+        $path = app(\App\Services\PostPayrollDownloadService::class)->save($book);
+
+        return response()->download($path, $name, [
+            'Content-Type' => 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+        ])->deleteFileAfterSend(true);
+    }
+
     /** Gratuity and leave encashment for a deactivation date, without saving anything (the deactivate dialog). */
     public function retirementBenefitPreview(Request $request, string $id): JsonResponse
     {

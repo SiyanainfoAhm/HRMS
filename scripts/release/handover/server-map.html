@@ -1,0 +1,640 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>CIRT Payroll server map</title>
+<meta name="claude:search" content="A visual guide to a payroll application's Windows server: a map of which folders, IIS app pools, database and scheduled tasks hold what, and step-by-step diagrams of its backup, full-backup and restore PowerShell scripts. Readers copy the exact commands and see where every file lands. Ruled tables and step lists on a stone background, like a technical handbook or runbook.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Schibsted+Grotesk:wght@400;600;700&display=swap" rel="stylesheet">
+<style>
+:root{color-scheme:light dark;--bg:light-dark(#e7e4df,#171513);--ink:light-dark(#141210,#ece8e2);--mute:light-dark(#5c5750,#a7a097);--panel:light-dark(#ffffff,#221f1c);--rule:light-dark(#c9c4bc,#3a3531);--brick:light-dark(#c8371e,#ff6a4d);--soft:light-dark(#f4f2ee,#1c1a17)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+html{scroll-padding-top:72px}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.55 "Schibsted Grotesk",system-ui,-apple-system,"Segoe UI",sans-serif;overflow-x:clip}
+.band{padding-block:clamp(28px,4vw,56px);padding-left:max(5vw,16px);padding-right:max(5vw,16px)}
+.wrap{max-width:1240px;margin:0 auto}
+h1{font-size:clamp(32px,5vw,52px);line-height:1.05;margin:0 0 10px;font-weight:700}
+h2{font-size:clamp(24px,3vw,34px);line-height:1.1;margin:0 0 8px;font-weight:700}
+h3{font-size:19px;margin:0 0 4px}
+p{margin:0 0 12px;max-width:70ch}
+.lede{font-size:18px;color:var(--mute)}
+code{font-family:Consolas,"Cascadia Mono",ui-monospace,monospace;font-size:.92em;overflow-wrap:anywhere}
+.scroll{overflow-x:auto}
+nav.scroll{display:flex;gap:6px;padding-block:10px;border-top:1px solid var(--rule);border-bottom:1px solid var(--rule);background:var(--bg)}
+nav a{flex:none;color:var(--ink);text-decoration:none;padding:10px 12px;border-radius:6px;font-weight:600;font-size:15px}
+nav a:hover,nav a:focus-visible{background:var(--panel);outline:2px solid var(--brick);outline-offset:-2px}
+@media(min-width:900px){nav.scroll{position:sticky;top:0;z-index:5}}
+figure{margin:0}
+figcaption{color:var(--mute);font-size:14px;margin-top:8px}
+svg.map{width:100%;height:auto;display:block}
+.map text{font-family:"Schibsted Grotesk",system-ui,sans-serif}
+table{width:100%;border-collapse:collapse;background:var(--panel)}
+th,td{text-align:left;vertical-align:top;padding:10px 12px;border-bottom:1px solid var(--rule)}
+th{font-size:14px;color:var(--mute);font-weight:600;border-bottom:2px solid var(--ink)}
+td code{font-weight:600}
+.secret{color:var(--brick);font-weight:700}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,270px),1fr));gap:14px}
+.cmd{background:var(--panel);border:1px solid var(--rule);border-radius:10px;padding:16px;display:flex;flex-direction:column;gap:8px}
+.cmd .when{font-weight:700;font-size:17px}
+.cmd pre{margin:0;background:var(--soft);border-radius:6px;padding:10px;font-size:13px;white-space:pre-wrap;overflow-wrap:anywhere}
+button{font:inherit;font-size:15px;font-weight:600;min-height:44px;padding:0 16px;border-radius:8px;border:1.5px solid var(--ink);background:transparent;color:var(--ink);cursor:pointer;align-self:flex-start}
+button:hover{background:var(--ink);color:var(--bg)}
+button:focus-visible{outline:3px solid var(--brick);outline-offset:2px}
+.steps{list-style:none;margin:16px 0 0;padding:0;border-top:2px solid var(--ink)}
+.steps li{display:grid;grid-template-columns:52px minmax(0,1fr);gap:14px;padding:14px 0;border-bottom:1px solid var(--rule)}
+.steps .n{font-size:26px;font-weight:700;line-height:1;color:var(--mute)}
+.steps .t{font-weight:700;font-size:17px}
+.steps .d{margin:2px 0 6px;color:var(--ink)}
+.chips{display:flex;flex-wrap:wrap;gap:6px}
+.chip{font-family:Consolas,ui-monospace,monospace;font-size:13px;background:var(--soft);border:1px solid var(--rule);border-radius:5px;padding:2px 7px;overflow-wrap:anywhere}
+.chip.w{border-color:var(--brick)}
+.steps li.gate{background:var(--brick);color:#fff;border-radius:8px;padding:14px;margin:6px 0;border:0}
+.steps li.gate .n,.steps li.gate .d{color:#fff}
+.key{display:flex;flex-wrap:wrap;gap:14px;font-size:14px;color:var(--mute);margin-top:8px}
+.key span{display:inline-flex;align-items:center;gap:6px}
+.sw{width:14px;height:14px;border:1px solid var(--rule);border-radius:3px;display:inline-block;background:var(--soft)}
+.sw.w{border:2px solid var(--brick)}
+.panel{background:var(--panel);border:1px solid var(--rule);border-radius:10px;padding:clamp(14px,2.5vw,24px)}
+.tree{font-family:Consolas,ui-monospace,monospace;font-size:14px;line-height:1.7;margin:0;white-space:pre;overflow-x:auto}
+.tree b{color:var(--brick)}
+.tree i{font-style:normal;color:var(--mute)}
+.two{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,420px),1fr));gap:20px;align-items:start}
+.note{border-left:4px solid var(--brick);padding:8px 14px;background:var(--panel);margin:14px 0 0;max-width:none}
+.dark{background:var(--ink);color:var(--bg)}
+.dark .lede,.dark p{color:var(--bg)}
+footer{font-size:14px;color:var(--mute)}
+@media(max-width:600px){table{font-size:13px}.stack thead{display:none}.stack tr{display:grid;padding-block:10px;border-bottom:1px solid var(--rule)}.stack td{display:flow-root;border:0;padding:3px 12px;padding-inline-start:calc(8em + 12px);text-align:start}.stack td::before{content:attr(data-l);float:inline-start;width:7.5em;margin-inline-start:-8em;white-space:normal;color:var(--mute);font-size:12px}.stack td:empty{display:none}.steps li{grid-template-columns:36px minmax(0,1fr)}}
+@media(prefers-reduced-motion:reduce){*{transition:none!important}}
+.blank{display:inline-block;min-width:16em;border-bottom:1px solid var(--ink);height:1.2em}
+.only-print{display:none}
+@media print{
+  @page{size:A4;margin:12mm 12mm 14mm}
+  :root{color-scheme:light;--bg:#fff;--ink:#141210;--mute:#5c5750;--panel:#fff;--rule:#c9c4bc;--brick:#c8371e;--soft:#f4f2ee}
+  body{background:#fff;font-size:12.5px;-webkit-print-color-adjust:exact;print-color-adjust:exact}
+  nav,button{display:none!important}
+  .only-print{display:block}
+  .band{padding:10px 0!important;background:#fff!important}
+  .dark{background:#fff;color:#141210;border-top:1px solid #c9c4bc}
+  .dark p{color:#141210}
+  h1{font-size:30px}h2{font-size:21px;break-after:avoid;margin-top:6px}
+  .lede{font-size:14px}
+  .steps li,tr,.cmd,figure,.panel,.note{break-inside:avoid}
+  .two{grid-template-columns:1fr}
+  .grid{grid-template-columns:1fr 1fr}
+  .cmd pre{font-size:10.5px}
+  .tree{font-size:11.5px}
+  .newpage{break-before:page}
+  th,td{padding:6px 8px}
+}
+</style>
+<script>new MutationObserver(()=>{for(const c of document.querySelectorAll('.stack td:not([data-l])')){let i=0,p=c;while(p=p.previousElementSibling)i+=p.colSpan;c.dataset.l=c.closest('table').rows[0].cells[i]?.textContent||''}}).observe(document,{childList:true,subtree:true})</script>
+</head>
+<body>
+
+<header class="band">
+  <div class="wrap">
+    <h1>CIRT Payroll server map</h1>
+    <p class="lede">Where everything lives on the server, what each backup and restore script reads and writes, and the one command for each job. Folders marked in red hold passwords or keys.</p>
+    <figure>
+      <svg class="map" viewBox="0 0 1000 600" role="img" aria-label="The server: drive D holds the application folder and four backup folders; IIS serves the application, the backend reads and writes the PostgreSQL database, Task Scheduler runs the daily backup script.">
+        <defs>
+          <marker id="ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="currentColor"/></marker>
+        </defs>
+        <g fill="none" stroke="var(--rule)" stroke-width="1.5">
+          <rect x="10" y="10" width="610" height="580" rx="10" fill="var(--soft)"/>
+        </g>
+        <text x="28" y="40" font-size="20" font-weight="700" fill="var(--ink)">Drive D:</text>
+
+        <!-- App folder -->
+        <rect x="28" y="56" width="574" height="206" rx="8" fill="var(--panel)" stroke="var(--brick)" stroke-width="2"/>
+        <text x="44" y="82" font-size="16" font-weight="700" fill="var(--ink)">D:\CIRT Payroll</text>
+        <text x="44" y="100" font-size="12" fill="var(--mute)">the running application</text>
+        <rect x="44" y="112" width="266" height="138" rx="6" fill="var(--soft)" stroke="var(--rule)"/>
+        <text x="58" y="134" font-size="14" font-weight="700" fill="var(--ink)">backend\  (Laravel API, PHP)</text>
+        <text x="58" y="156" font-size="12.5" fill="var(--brick)" font-weight="700">.env  database login, APP_KEY</text>
+        <text x="58" y="176" font-size="12.5" fill="var(--ink)">storage\app  uploaded files</text>
+        <text x="58" y="196" font-size="12.5" fill="var(--ink)">storage\logs  error logs</text>
+        <text x="58" y="216" font-size="12.5" fill="var(--ink)">vendor\  PHP packages</text>
+        <text x="58" y="236" font-size="12.5" fill="var(--ink)">public\  web root for IIS</text>
+        <rect x="322" y="112" width="266" height="138" rx="6" fill="var(--soft)" stroke="var(--rule)"/>
+        <text x="336" y="134" font-size="14" font-weight="700" fill="var(--ink)">frontend\  (Next.js screens)</text>
+        <text x="336" y="156" font-size="12.5" fill="var(--brick)" font-weight="700">.env.local  API_URL, AUTH_SECRET</text>
+        <text x="336" y="176" font-size="12.5" fill="var(--ink)">src\  screen code</text>
+        <text x="336" y="196" font-size="12.5" fill="var(--ink)">.next\  built site (npm run build)</text>
+        <text x="336" y="216" font-size="12.5" fill="var(--ink)">node_modules\  packages</text>
+        <text x="336" y="236" font-size="12.5" fill="var(--ink)">web.config  IIS settings</text>
+
+        <!-- Backup folders -->
+        <g font-size="12.5">
+          <rect x="28" y="278" width="280" height="88" rx="8" fill="var(--panel)" stroke="var(--rule)"/>
+          <text x="44" y="302" font-size="15" font-weight="700" fill="var(--ink)">D:\CIRT-Scripts</text>
+          <text x="44" y="322" fill="var(--ink)">cirt-backup.ps1</text>
+          <text x="44" y="340" fill="var(--ink)">cirt-full-backup.ps1</text>
+          <text x="44" y="358" fill="var(--ink)">cirt-restore.ps1, cirt-new-env.ps1</text>
+
+          <rect x="322" y="278" width="280" height="88" rx="8" fill="var(--panel)" stroke="var(--rule)"/>
+          <text x="338" y="302" font-size="15" font-weight="700" fill="var(--ink)">D:\CIRT-DB-Backups</text>
+          <text x="338" y="322" fill="var(--ink)">cirt-payroll-&lt;db&gt;-&lt;date&gt;.dump  daily</text>
+          <text x="338" y="340" fill="var(--ink)">before-restore-&lt;db&gt;-&lt;date&gt;.dump</text>
+          <text x="338" y="358" fill="var(--mute)">database only, no passwords</text>
+
+          <rect x="28" y="382" width="280" height="88" rx="8" fill="var(--panel)" stroke="var(--brick)" stroke-width="2"/>
+          <text x="44" y="406" font-size="15" font-weight="700" fill="var(--ink)">D:\CIRT-FULL-BACKUPS</text>
+          <text x="44" y="426" fill="var(--ink)">CIRT-FULL-&lt;server&gt;-&lt;date&gt;\</text>
+          <text x="44" y="444" fill="var(--ink)">CIRT-FULL-&lt;server&gt;-&lt;date&gt;.zip</text>
+          <text x="44" y="462" fill="var(--brick)" font-weight="700">holds the .env files</text>
+
+          <rect x="322" y="382" width="280" height="88" rx="8" fill="var(--panel)" stroke="var(--brick)" stroke-width="2"/>
+          <text x="338" y="406" font-size="15" font-weight="700" fill="var(--ink)">D:\CIRT-restore-stage</text>
+          <text x="338" y="426" fill="var(--ink)">unzipped full backup,</text>
+          <text x="338" y="444" fill="var(--ink)">used while restoring</text>
+          <text x="338" y="462" fill="var(--brick)" font-weight="700">delete after a restore</text>
+
+          <rect x="28" y="486" width="574" height="88" rx="8" fill="var(--panel)" stroke="var(--rule)"/>
+          <text x="44" y="510" font-size="15" font-weight="700" fill="var(--ink)">D:\CIRT-release-backups</text>
+          <text x="44" y="530" fill="var(--ink)">release2-hotfix3-&lt;date&gt;\  files replaced by each update, and the old .next build</text>
+          <text x="44" y="548" fill="var(--ink)">Kept so an update can be undone. Not needed for backup or restore.</text>
+        </g>
+
+        <!-- Right column -->
+        <g font-size="12.5">
+          <rect x="660" y="10" width="330" height="150" rx="10" fill="var(--panel)" stroke="var(--rule)"/>
+          <text x="678" y="38" font-size="17" font-weight="700" fill="var(--ink)">IIS (web server)</text>
+          <text x="678" y="62" fill="var(--ink)">App pool  CIRT Payroll API</text>
+          <text x="678" y="82" fill="var(--ink)">App pool  CIRT Payroll Frontend</text>
+          <text x="678" y="102" fill="var(--ink)">Sites, PHP (FastCGI), URL Rewrite, proxy</text>
+          <text x="678" y="124" fill="var(--mute)">settings: C:\Windows\System32\</text>
+          <text x="678" y="142" fill="var(--mute)">inetsrv\config\applicationHost.config</text>
+
+          <rect x="660" y="190" width="330" height="150" rx="10" fill="var(--panel)" stroke="var(--rule)"/>
+          <text x="678" y="218" font-size="17" font-weight="700" fill="var(--ink)">PostgreSQL</text>
+          <text x="678" y="242" fill="var(--ink)">The payroll database: employees, masters,</text>
+          <text x="678" y="262" fill="var(--ink)">drafts, generated payroll, settings</text>
+          <text x="678" y="284" fill="var(--mute)">its own data folder (usually C:\Program Files\</text>
+          <text x="678" y="302" fill="var(--mute)">PostgreSQL\&lt;version&gt;\data): never copy it by</text>
+          <text x="678" y="320" fill="var(--mute)">hand, use the backup scripts</text>
+
+          <rect x="660" y="370" width="330" height="96" rx="10" fill="var(--panel)" stroke="var(--rule)"/>
+          <text x="678" y="398" font-size="17" font-weight="700" fill="var(--ink)">Task Scheduler</text>
+          <text x="678" y="422" fill="var(--ink)">CIRT Payroll DB backup</text>
+          <text x="678" y="442" fill="var(--ink)">every day 21:00, runs cirt-backup.ps1</text>
+
+          <rect x="660" y="494" width="330" height="96" rx="10" fill="var(--panel)" stroke="var(--rule)"/>
+          <text x="678" y="522" font-size="17" font-weight="700" fill="var(--ink)">PHP and Node.js</text>
+          <text x="678" y="546" fill="var(--ink)">php.exe, php-cgi.exe, php.ini (PHP folder)</text>
+          <text x="678" y="566" fill="var(--ink)">node.exe, npm (builds the frontend)</text>
+        </g>
+
+        <!-- Arrows -->
+        <g stroke="currentColor" stroke-width="1.6" fill="none" color="var(--ink)">
+          <path d="M660 85 H604" marker-end="url(#ar)"/>
+          <path d="M602 236 H658" marker-start="url(#ar)" marker-end="url(#ar)"/>
+          <path d="M658 322 H604" marker-end="url(#ar)"/>
+          <path d="M660 430 H612 V374 H168 V368" marker-end="url(#ar)"/>
+        </g>
+        <g font-size="12" fill="var(--ink)" font-weight="600" text-anchor="middle">
+          <text x="631" y="78">serves</text>
+          <text x="631" y="229">data</text>
+          <text x="631" y="315">dump</text>
+          <text x="640" y="423">runs</text>
+        </g>
+      </svg>
+      <figcaption>The live server. Red outlines: folders that hold the database password or the application keys. Keep the full backups as safe as the server itself.</figcaption>
+    </figure>
+  </div>
+</header>
+
+<nav class="scroll band" style="padding-block:0" aria-label="Sections">
+  <a href="#commands">Commands</a>
+  <a href="#details">Server details</a>
+  <a href="#where">What is stored where</a>
+  <a href="#daily">Daily backup</a>
+  <a href="#full">Full backup</a>
+  <a href="#restore-db">Restore database</a>
+  <a href="#move">Move to a new server</a>
+  <a href="#prepare">New server setup</a>
+  <a href="#inside">Inside a full backup</a>
+  <a href="#settings">Settings files</a>
+  <a href="#fromsource">New server from source</a>
+  <a href="#trouble">If it stops</a>
+</nav>
+
+<section class="band" id="commands">
+  <div class="wrap">
+    <h2>One command for each job</h2>
+    <p>Open PowerShell as administrator (Start, type PowerShell, right-click, Run as administrator). The scripts are in <code>D:\CIRT-Scripts</code>.</p>
+    <div class="grid" id="cmdGrid"></div>
+  </div>
+</section>
+
+<section class="band" id="details">
+  <div class="wrap">
+    <h2>Server details (fill in and keep in a safe place)</h2>
+    <p>The scripts read the database login from <code>backend\.env</code>, so nobody has to type it. The backup and restore scripts ask for one password only: the PostgreSQL superuser (<code>postgres</code>) password, when moving to a new server. <code>cirt-new-env.ps1</code> (new server from source) is the only script that asks for the database password, because it writes it into <code>backend\.env</code>.</p>
+    <div class="scroll">
+    <table class="stack">
+      <thead><tr><th>Item</th><th>Value</th></tr></thead>
+      <tbody id="detailRows"></tbody>
+    </table>
+    </div>
+  </div>
+</section>
+
+<section class="band newpage" id="where" style="background:var(--panel)">
+  <div class="wrap">
+    <h2>What is stored where</h2>
+    <p>Everything CIRT Payroll needs, with who writes it and whether it holds secrets.</p>
+    <div class="scroll">
+    <table class="stack">
+      <thead><tr><th>Place</th><th>What is in it</th><th>Written by</th><th>Secret?</th></tr></thead>
+      <tbody id="whereRows"></tbody>
+    </table>
+    </div>
+  </div>
+</section>
+
+<section class="band newpage" id="daily">
+  <div class="wrap two">
+    <div>
+      <h2>Daily backup: cirt-backup.ps1</h2>
+      <p>Saves the database only, as one file. Small and fast, safe to run while people work. Run it every evening with Task Scheduler.</p>
+      <div class="key"><span><i class="sw"></i>reads</span><span><i class="sw w"></i>writes</span></div>
+    </div>
+    <ol class="steps" id="s-daily"></ol>
+  </div>
+</section>
+
+<section class="band" id="full" style="background:var(--panel)">
+  <div class="wrap two">
+    <div>
+      <h2>Full backup: cirt-full-backup.ps1</h2>
+      <p>Saves everything needed to rebuild the system on another server: database, code, settings files, IIS setup, background jobs and versions. Take one each month, before big changes and before a move. The application keeps running.</p>
+      <p class="note">The full backup contains the database password and the application keys. Store it only where the server itself may be stored.</p>
+    </div>
+    <ol class="steps" id="s-full"></ol>
+  </div>
+</section>
+
+<section class="band newpage" id="restore-db">
+  <div class="wrap two">
+    <div>
+      <h2>Restore the database on the same server: cirt-restore.ps1 -DatabaseOnly</h2>
+      <p>Goes back to an earlier backup, for example after a wrong bulk change. Everything entered after that backup is lost, so the script first saves the current database. If the restore fails, it puts that back.</p>
+    </div>
+    <ol class="steps" id="s-db"></ol>
+  </div>
+</section>
+
+<section class="band" id="move" style="background:var(--panel)">
+  <div class="wrap">
+    <h2>Move to a new server: cirt-restore.ps1</h2>
+    <p>Two scripts, two servers, one zip carried between them. On the new server, nothing changes until you type YES: every problem the checks find is listed first.</p>
+    <figure>
+      <svg class="map" viewBox="0 0 1000 230" role="img" aria-label="Old server runs the full backup and makes a zip; the zip is copied to the new server; the restore script checks, waits for YES, then restores files, database, build and IIS, and starts the site.">
+        <defs><marker id="ar2" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0L10 5L0 10z" fill="currentColor"/></marker></defs>
+        <g font-size="13">
+          <rect x="10" y="40" width="220" height="150" rx="10" fill="var(--soft)" stroke="var(--rule)"/>
+          <text x="26" y="68" font-size="16" font-weight="700" fill="var(--ink)">Old server</text>
+          <text x="26" y="94" fill="var(--ink)">1. Stop data entry</text>
+          <text x="26" y="116" fill="var(--ink)">2. cirt-full-backup.ps1 -Zip</text>
+          <text x="26" y="138" fill="var(--mute)">D:\CIRT-FULL-BACKUPS\</text>
+          <text x="26" y="156" fill="var(--mute)">CIRT-FULL-&lt;server&gt;-&lt;date&gt;.zip</text>
+
+          <rect x="290" y="80" width="150" height="70" rx="10" fill="var(--panel)" stroke="var(--brick)" stroke-width="2"/>
+          <text x="365" y="110" text-anchor="middle" font-weight="700" fill="var(--ink)">The .zip</text>
+          <text x="365" y="130" text-anchor="middle" fill="var(--brick)" font-weight="600">copy safely</text>
+
+          <rect x="500" y="10" width="490" height="210" rx="10" fill="var(--soft)" stroke="var(--rule)"/>
+          <text x="516" y="38" font-size="16" font-weight="700" fill="var(--ink)">New server</text>
+          <text x="516" y="60" fill="var(--mute)">IIS, PHP, Node.js, PostgreSQL installed first</text>
+          <rect x="516" y="74" width="140" height="58" rx="6" fill="var(--panel)" stroke="var(--rule)"/>
+          <text x="586" y="99" text-anchor="middle" font-weight="700" fill="var(--ink)">Checks</text>
+          <text x="586" y="118" text-anchor="middle" fill="var(--mute)">nothing changed</text>
+          <rect x="676" y="74" width="80" height="58" rx="6" fill="var(--brick)"/>
+          <text x="716" y="108" text-anchor="middle" font-weight="700" fill="#fff">YES</text>
+          <rect x="776" y="74" width="198" height="58" rx="6" fill="var(--panel)" stroke="var(--rule)"/>
+          <text x="875" y="99" text-anchor="middle" font-weight="700" fill="var(--ink)">Files and database</text>
+          <text x="875" y="118" text-anchor="middle" fill="var(--mute)">row counts compared</text>
+          <rect x="516" y="148" width="216" height="58" rx="6" fill="var(--panel)" stroke="var(--rule)"/>
+          <text x="624" y="173" text-anchor="middle" font-weight="700" fill="var(--ink)">Build and IIS setup</text>
+          <text x="624" y="192" text-anchor="middle" fill="var(--mute)">pools, sites, permissions</text>
+          <rect x="752" y="148" width="222" height="58" rx="6" fill="var(--panel)" stroke="var(--rule)"/>
+          <text x="863" y="173" text-anchor="middle" font-weight="700" fill="var(--ink)">Start and report</text>
+          <text x="863" y="192" text-anchor="middle" fill="var(--mute)">RESTORE DONE + to-do list</text>
+        </g>
+        <g stroke="currentColor" stroke-width="1.6" fill="none" color="var(--ink)">
+          <path d="M230 115 H288" marker-end="url(#ar2)"/>
+          <path d="M440 115 H498" marker-end="url(#ar2)"/>
+          <path d="M656 103 H674" marker-end="url(#ar2)"/>
+          <path d="M756 103 H774" marker-end="url(#ar2)"/>
+          <path d="M875 132 C 875 140, 640 136, 630 146" marker-end="url(#ar2)"/>
+          <path d="M732 177 H750" marker-end="url(#ar2)"/>
+        </g>
+        <text x="259" y="106" text-anchor="middle" font-size="12" font-weight="600" fill="var(--ink)">makes</text>
+        <text x="469" y="106" text-anchor="middle" font-size="12" font-weight="600" fill="var(--ink)">USB / share</text>
+      </svg>
+      <figcaption>A move from start to finish. Anything entered on the old server after the full backup does not move, so stop data entry first.</figcaption>
+    </figure>
+    <ol class="steps" id="s-move"></ol>
+  </div>
+</section>
+
+<section class="band" id="prepare">
+  <div class="wrap">
+    <h2>Prepare a new server before restoring</h2>
+    <p>Install the same software as on the old server. The exact versions and PHP extensions are in <code>SYSTEM-INFO.txt</code> inside the full backup. The restore script checks all of these and names anything missing before it changes anything.</p>
+    <div class="scroll">
+    <table class="stack">
+      <thead><tr><th>Software</th><th>What to install</th></tr></thead>
+      <tbody id="prepRows"></tbody>
+    </table>
+    </div>
+    <h3 style="margin-top:24px">Options for the restore command</h3>
+    <div class="scroll">
+    <table class="stack">
+      <thead><tr><th>Situation</th><th>Add to the command</th></tr></thead>
+      <tbody id="optRows"></tbody>
+    </table>
+    </div>
+    <h3 style="margin-top:24px">After the restore</h3>
+    <ol class="steps" id="s-after"></ol>
+  </div>
+</section>
+
+<section class="band newpage" id="inside">
+  <div class="wrap two">
+    <div>
+      <h2>Inside a full backup</h2>
+      <p>One folder per backup, named after the server and the time. The restore script reads <code>BACKUP-INFO.json</code>; people read <code>SYSTEM-INFO.txt</code> to see which PHP, Node.js and PostgreSQL versions and PHP extensions to install on a new server.</p>
+      <p>Left out on purpose, because they are rebuilt: <code>frontend\.next</code>, <code>backend\storage\logs</code> and the Laravel caches.</p>
+    </div>
+    <div class="panel">
+<pre class="tree">D:\CIRT-FULL-BACKUPS\CIRT-FULL-&lt;server&gt;-&lt;date&gt;\
+├─ database\
+│  └─ cirt-payroll.dump     <i>whole database, checked</i>
+├─ app\                     <i>copy of D:\CIRT Payroll</i>
+│  ├─ backend\
+│  │  ├─ <b>.env</b>               <i>database login, APP_KEY</i>
+│  │  ├─ storage\app\       <i>uploaded files</i>
+│  │  └─ vendor\            <i>PHP packages</i>
+│  └─ frontend\
+│     ├─ <b>.env.local</b>         <i>API_URL, AUTH_SECRET</i>
+│     └─ node_modules\      <i>packages, no internet needed</i>
+├─ iis\                     <i>app pools, sites, PHP, proxy</i>
+├─ services\  tasks\        <i>background jobs, if any</i>
+├─ php\php.ini              <i>PHP settings in use</i>
+├─ BACKUP-INFO.json         <i>read by the restore script</i>
+└─ SYSTEM-INFO.txt          <i>versions, for people</i></pre>
+    </div>
+  </div>
+</section>
+
+<section class="band" id="settings" style="background:var(--panel)">
+  <div class="wrap">
+    <h2>Settings files: what each setting means</h2>
+    <p>The two <code>.env</code> files are plain text. The scripts read the database login from <code>backend\.env</code>; nobody has to type it. Values are not shown here.</p>
+    <div class="scroll">
+    <table class="stack">
+      <thead><tr><th>File</th><th>Setting</th><th>What it controls</th><th>Change when moving?</th></tr></thead>
+      <tbody id="envRows"></tbody>
+    </table>
+    </div>
+    <p class="note">After changing anything in <code>frontend\.env.local</code>: in <code>D:\CIRT Payroll\frontend</code> run <code>npm run build</code>, then restart both app pools. After changing <code>backend\.env</code>: in <code>D:\CIRT Payroll\backend</code> run <code>php artisan config:cache</code>.</p>
+  </div>
+</section>
+
+<section class="band newpage" id="fromsource">
+  <div class="wrap">
+    <h2>New server from the source code: which settings to fill in</h2>
+    <p><b>Moving with a full backup? Skip this:</b> the settings files travel inside the backup and <code>cirt-restore.ps1</code> puts them back. Use this only when there is no full backup, for example when the old server is lost and only daily database backups remain.</p>
+    <p>The source code has no settings files, on purpose: they hold passwords and keys. A new server needs two files. <code>cirt-new-env.ps1</code> asks the questions and writes both; nobody has to know the setting names.</p>
+    <div class="scroll">
+    <table class="stack">
+      <thead><tr><th>File</th><th>Setting</th><th>What to put there</th><th>Asked by the script as</th></tr></thead>
+      <tbody id="srcRows"></tbody>
+    </table>
+    </div>
+    <p class="note">Every other setting has a fixed value and is filled in for you. To fill the files by hand instead, use <code>settings-templates\backend.env.TEMPLATE.txt</code> and <code>settings-templates\frontend.env.local.TEMPLATE.txt</code> from the handover package: every line is explained and the ones to fill are marked <code>&lt;-- FILL</code>.</p>
+    <h3 style="margin-top:24px">Steps</h3>
+    <ol class="steps" id="s-src"></ol>
+  </div>
+</section>
+
+<section class="band" id="trouble">
+  <div class="wrap">
+    <h2>If a script stops</h2>
+    <div class="scroll">
+    <table class="stack">
+      <thead><tr><th>You see</th><th>What it means</th><th>What to do</th></tr></thead>
+      <tbody id="troubleRows"></tbody>
+    </table>
+    </div>
+  </div>
+</section>
+
+<section class="band" id="source" style="background:var(--panel)">
+  <div class="wrap">
+    <h2>Source code in the handover package</h2>
+    <p>The <code>source\</code> folder holds the complete code of CIRT Payroll, Release 2 with hotfix 3: <code>backend\</code> (Laravel API), <code>src\</code> and the files beside it (Next.js frontend, installed on the server as <code>D:\CIRT Payroll\frontend</code>), and <code>database\sql\</code> (read by the database migrations). Passwords and keys are not in it.</p>
+    <p>To install it on a new server without a full backup, follow <a href="#fromsource">New server from the source code</a>: <code>cirt-new-env.ps1</code> writes the settings files.</p>
+  </div>
+</section>
+
+<footer class="band dark">
+  <div class="wrap">
+    <p>For help, send a screenshot of the PowerShell window and the <code>SYSTEM-INFO.txt</code> file from the backup. Keep this page with the handover guide (HANDOVER-GUIDE.md).</p>
+  </div>
+</footer>
+
+<script>
+{
+const esc = s => String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const chips = (r, w) => [...(r||[]).map(x => `<span class="chip">${esc(x)}</span>`), ...(w||[]).map(x => `<span class="chip w">${esc(x)}</span>`)].join('');
+const steps = (id, list) => {
+  document.getElementById(id).innerHTML = list.map((s, i) => s.gate
+    ? `<li class="gate"><span class="n">!</span><div><div class="t">${esc(s.t)}</div><p class="d">${esc(s.d)}</p></div></li>`
+    : `<li><span class="n">${s.n ?? i + 1}</span><div><div class="t">${esc(s.t)}</div><p class="d">${esc(s.d)}</p><div class="chips">${chips(s.r, s.w)}</div></div></li>`).join('');
+};
+
+const cmds = [
+  ['Every day (or scheduled)', 'Database backup', 'powershell -ExecutionPolicy Bypass -File D:\\CIRT-Scripts\\cirt-backup.ps1 -KeepDays 30'],
+  ['Schedule the daily backup (once)', 'Every evening at 21:00', 'schtasks /Create /TN "CIRT Payroll DB backup" /SC DAILY /ST 21:00 /RU SYSTEM /TR "powershell -NoProfile -ExecutionPolicy Bypass -File D:\\CIRT-Scripts\\cirt-backup.ps1 -KeepDays 30"'],
+  ['Monthly, before changes, before a move', 'Full backup with .zip', 'powershell -ExecutionPolicy Bypass -File D:\\CIRT-Scripts\\cirt-full-backup.ps1 -Zip'],
+  ['Go back to an earlier day', 'Database only, same server', 'powershell -ExecutionPolicy Bypass -File D:\\CIRT-Scripts\\cirt-restore.ps1 -DatabaseOnly -Backup "D:\\CIRT-DB-Backups\\cirt-payroll-<database>-<date-time>.dump"'],
+  ['Move to a new server', 'Everything, from the full backup', 'powershell -ExecutionPolicy Bypass -File D:\\CIRT-Scripts\\cirt-restore.ps1 -Backup "D:\\CIRT-FULL-<server>-<date-time>.zip"'],
+  ['New server from source (no full backup)', 'Writes both settings files, creates an empty database', 'powershell -ExecutionPolicy Bypass -File D:\\CIRT-Scripts\\cirt-new-env.ps1 -CreateDatabase'],
+];
+document.getElementById('cmdGrid').innerHTML = cmds.map((c, i) =>
+  `<div class="cmd"><div class="when">${esc(c[0])}</div><div>${esc(c[1])}</div><pre id="cmd${i}">${esc(c[2])}</pre><button type="button" data-i="${i}" id="copy${i}">Copy</button></div>`).join('');
+document.getElementById('cmdGrid').addEventListener('click', async e => {
+  const b = e.target.closest('button[data-i]'); if (!b) return;
+  try { await navigator.clipboard.writeText(document.getElementById('cmd' + b.dataset.i).textContent); b.textContent = 'Copied'; }
+  catch { b.textContent = 'Select the text to copy'; }
+  setTimeout(() => { b.textContent = 'Copy'; }, 2000);
+});
+
+const where = [
+  ['D:\\CIRT Payroll\\backend', 'Laravel API (PHP): business logic, reports, the link to the database', 'Updates and hotfixes', ''],
+  ['D:\\CIRT Payroll\\backend\\.env', 'Database host, port, name, user and password; APP_KEY; time zone; allowed addresses', 'cirt-new-env.ps1 (new server); moved by the full backup', 'Yes'],
+  ['D:\\CIRT Payroll\\backend\\storage\\app', 'Files uploaded in the application (for example the institute logo)', 'The application', ''],
+  ['D:\\CIRT Payroll\\backend\\storage\\logs', 'Error logs (laravel.log): look here when a screen shows an error', 'The application', ''],
+  ['D:\\CIRT Payroll\\frontend', 'Next.js screens; .next is the built site, node_modules the packages', 'Updates and npm run build', ''],
+  ['D:\\CIRT Payroll\\frontend\\.env.local', 'Address of the API (API_URL) and the login session key (AUTH_SECRET)', 'cirt-new-env.ps1 (new server); moved by the full backup', 'Yes'],
+  ['PostgreSQL database', 'All payroll data: employees, payroll masters, drafts, generated months, settings, users', 'The application', 'Yes'],
+  ['D:\\CIRT-Scripts', 'The backup, restore and settings scripts', 'You, once', ''],
+  ['D:\\CIRT-DB-Backups', 'Daily database backups and the safety copies made before a restore', 'cirt-backup.ps1, cirt-restore.ps1', 'Data only'],
+  ['D:\\CIRT-FULL-BACKUPS', 'Full backups: database, application with .env files, IIS setup, versions', 'cirt-full-backup.ps1', 'Yes'],
+  ['D:\\CIRT-restore-stage', 'A full backup unzipped during a restore. Delete it after the restore', 'cirt-restore.ps1', 'Yes'],
+  ['D:\\CIRT-release-backups', 'Files replaced by each update and hotfix, so an update can be undone', 'Update scripts (hotfix.ps1)', ''],
+  ['IIS (applicationHost.config)', 'App pools CIRT Payroll API and CIRT Payroll Frontend, sites, PHP and proxy settings', 'Set up once; copied by the full backup', ''],
+  ['Task Scheduler', 'CIRT Payroll DB backup: the daily backup at 21:00', 'You, once', ''],
+];
+document.getElementById('whereRows').innerHTML = where.map(r =>
+  `<tr><td><code>${esc(r[0])}</code></td><td>${esc(r[1])}</td><td>${esc(r[2])}</td><td>${r[3] === 'Yes' ? '<span class="secret">Yes</span>' : esc(r[3] || 'No')}</td></tr>`).join('');
+
+steps('s-daily', [
+  {t: 'Read the database login', d: 'Takes host, port, database, user and password from the backend settings file. Nothing is printed.', r: ['D:\\CIRT Payroll\\backend\\.env']},
+  {t: 'Save the database', d: 'pg_dump writes the whole database into one file named after the database and the time.', w: ['D:\\CIRT-DB-Backups\\cirt-payroll-<db>-<date>.dump']},
+  {t: 'Check the file', d: 'pg_restore --list must read it and find the payroll tables. Otherwise the script says so and stops.', r: ['the new .dump']},
+  {t: 'Remove old backups (with -KeepDays)', d: 'Deletes only this script\'s own backups older than the number of days given, for example 30.', w: ['D:\\CIRT-DB-Backups']},
+  {t: 'Done', d: 'Shows Backup OK with the file name and size. Copy the backups to another disk or machine regularly.'},
+]);
+
+steps('s-full', [
+  {t: 'Checks and a new folder', d: 'Needs administrator rights, the backend settings file and the PostgreSQL tools. Creates one folder named after the server and the time.', r: ['D:\\CIRT Payroll\\backend\\.env'], w: ['D:\\CIRT-FULL-BACKUPS\\CIRT-FULL-<server>-<date>\\']},
+  {t: 'Database', d: 'Saves and checks the database, counts the rows of six main tables (users, employees, payroll masters, generated payroll, periods, gratuity) and records a checksum of the file.', w: ['database\\cirt-payroll.dump']},
+  {t: 'Application files', d: 'Copies the whole application folder, including both .env files, vendor, node_modules and uploaded files. Skips the build output, logs and caches.', r: ['D:\\CIRT Payroll'], w: ['app\\']},
+  {t: 'IIS setup', d: 'Exports the sites that point into the application folder, their app pools, PHP (FastCGI) and handler settings, proxy setting, installed IIS modules and the HTTPS certificate list.', r: ['IIS'], w: ['iis\\']},
+  {t: 'Background jobs', d: 'Saves any Windows service or scheduled task that runs something from the application folder or the backup scripts.', w: ['services\\', 'tasks\\']},
+  {t: 'Versions', d: 'Records the PHP version and extensions, copies php.ini, and records the Node.js and npm versions.', w: ['php\\php.ini']},
+  {t: 'Info files and zip', d: 'Writes BACKUP-INFO.json for the restore script and SYSTEM-INFO.txt for people. With -Zip, also one .zip of the whole folder to carry to a new server.', w: ['BACKUP-INFO.json', 'SYSTEM-INFO.txt', 'CIRT-FULL-<server>-<date>.zip']},
+]);
+
+steps('s-db', [
+  {t: 'Open the backup', d: 'A daily .dump file, or a full backup folder or .zip (then its database is used). Checks that PostgreSQL can read it.', r: ['D:\\CIRT-DB-Backups\\...dump']},
+  {t: 'Connect', d: 'Uses the login of the installed application and tests the connection.', r: ['D:\\CIRT Payroll\\backend\\.env']},
+  {gate: true, t: 'Type the database name to confirm', d: 'Until you do, nothing has changed. Everything entered after the backup will be lost.'},
+  {n: 3, t: 'Safety copy of today\'s database', d: 'Saved before anything is replaced, so you can undo the restore.', w: ['D:\\CIRT-DB-Backups\\before-restore-<db>-<date>.dump']},
+  {n: 4, t: 'Stop the app pools', d: 'Nobody can use the application while the data is replaced.', w: ['IIS app pools']},
+  {n: 5, t: 'Restore and check', d: 'Replaces the database with the backup. With a full backup, row counts must match the backup.', w: ['PostgreSQL database']},
+  {n: 6, t: 'If it failed: put the safety copy back', d: 'The database returns to how it was before step 5.', r: ['before-restore-...dump']},
+  {n: 7, t: 'Clear caches and start', d: 'Clears the Laravel caches and starts both app pools again. Shows DATABASE RESTORED and the safety copy\'s name.', w: ['IIS app pools']},
+]);
+
+steps('s-move', [
+  {t: 'Open the backup', d: 'Unzips the full backup, checks the database file checksum and that this server\'s PostgreSQL can read it.', r: ['CIRT-FULL-<server>-<date>.zip'], w: ['D:\\CIRT-restore-stage\\']},
+  {t: 'Checks (nothing is changed)', d: 'Target folder free, drive exists; PHP version and extensions; Node.js; PostgreSQL reachable (asks for the postgres password) and not older; database name free; IIS modules installed; pool and site names free; ports free; php-cgi.exe found. Any [FAIL]: the script stops here.'},
+  {gate: true, t: 'Type YES', d: 'Only now does the script change the server.'},
+  {n: 3, t: 'Application files', d: 'Copies the application with its .env files, creates the log and cache folders, applies -DatabaseName / -DbHost / -DbPort, and fixes folder paths in web.config if the folder or PHP path changed.', r: ['app\\'], w: ['D:\\CIRT Payroll', 'backend\\.env']},
+  {n: 4, t: 'Database', d: 'Creates the database login with the password from backend\\.env, creates the database, restores it, compares row counts with the backup and tests the application login.', w: ['PostgreSQL database']},
+  {n: 5, t: 'Laravel and frontend', d: 'Recreates the public storage link if the old server had one, clears and rebuilds the Laravel caches, checks no database update is pending, then builds the frontend (npm run build).', w: ['frontend\\.next', 'backend\\bootstrap\\cache']},
+  {n: 6, t: 'IIS', d: 'Adds PHP (FastCGI) and its handler, turns on the proxy if the old server had it, creates the app pools and sites, and gives the app pools read access to the application and write access to storage, cache and frontend.', r: ['iis\\'], w: ['IIS', 'folder permissions']},
+  {n: 7, t: 'Services and scheduled tasks', d: 'Recreates any the old server had, with the new folder paths.', r: ['services\\', 'tasks\\']},
+  {n: 8, t: 'Start and test', d: 'Starts app pools, sites and services, and opens each site address on this server to see that it answers.'},
+  {n: 9, t: 'Report', d: 'Prints the address settings from the .env files (change them if the server name is different), then STILL TO DO BY HAND: HTTPS certificate, DNS, passwords of named accounts, anything that did not start.'},
+]);
+
+const env = [
+  ['backend\\.env', 'DB_HOST, DB_PORT', 'Where PostgreSQL runs', 'Only if PostgreSQL is elsewhere (-DbHost, -DbPort)'],
+  ['backend\\.env', 'DB_DATABASE, DB_USERNAME', 'Database name and login', 'No (or -DatabaseName)'],
+  ['backend\\.env', 'DB_PASSWORD', 'Database password (secret)', 'No: the restore creates the login with it'],
+  ['backend\\.env', 'APP_KEY', 'Secret key of the application, made once when the server is set up. Changing it signs everybody out', 'Never: it moves with the full backup'],
+  ['backend\\.env', 'APP_TIMEZONE', 'Must stay Asia/Kolkata (dates of payroll entries)', 'Never'],
+  ['backend\\.env', 'APP_URL', 'Address of the API', 'Yes, if the server name or address changes'],
+  ['backend\\.env', 'CORS_ALLOWED_ORIGINS, SANCTUM_STATEFUL_DOMAINS', 'Website addresses allowed to call the API', 'Yes, if the website address changes'],
+  ['backend\\.env', 'APP_ENV, APP_DEBUG, LOG_LEVEL', 'Should be production, false and error (or warning) on a live server', 'No'],
+  ['frontend\\.env.local', 'API_URL', 'Address the screens use to reach the API (ends in /api/v1)', 'Yes, if the API address changes; then npm run build'],
+  ['frontend\\.env.local', 'AUTH_SECRET', 'Key that protects login sessions (secret)', 'No: changing it signs everybody out'],
+  ['frontend\\.env.local', 'COOKIE_SECURE', 'true when the site runs on HTTPS', 'Only if HTTPS is added or removed'],
+];
+document.getElementById('envRows').innerHTML = env.map(r =>
+  `<tr><td><code>${esc(r[0])}</code></td><td><code>${esc(r[1])}</code></td><td>${esc(r[2])}</td><td>${esc(r[3])}</td></tr>`).join('');
+
+const details = [
+  ['Server name / IP address', ''],
+  ['Website address used by staff', ''],
+  ['Application folder', 'D:\\CIRT Payroll  (backend\\ and frontend\\)'],
+  ['IIS app pools', 'CIRT Payroll API, CIRT Payroll Frontend'],
+  ['PostgreSQL host and port', ''],
+  ['Database name', ''],
+  ['Database user', ''],
+  ['Database password', ''],
+  ['PostgreSQL superuser (postgres) password', ''],
+  ['Where the backups are copied off the server', ''],
+];
+document.getElementById('detailRows').innerHTML = details.map(r =>
+  `<tr><td>${esc(r[0])}</td><td>${r[1] ? `<code>${esc(r[1])}</code>` : '<span class="blank"></span>'}</td></tr>`).join('');
+
+const prep = [
+  ['Windows Server with IIS', 'IIS with the features CGI, IIS Management Scripts and Tools, and IIS Management Console.'],
+  ['IIS add-ons', 'The same as the old server: URL Rewrite, Application Request Routing (ARR), and iisnode or HttpPlatformHandler (whichever the old server had).'],
+  ['PHP', 'Same version (8.4.x). Use php\\php.ini from the backup, or turn on the same extensions.'],
+  ['Node.js', 'Same major version as the old server.'],
+  ['PostgreSQL', 'Same or newer version. Note the postgres password set during installation.'],
+];
+document.getElementById('prepRows').innerHTML = prep.map(r => `<tr><td><b>${esc(r[0])}</b></td><td>${esc(r[1])}</td></tr>`).join('');
+
+const opts = [
+  ['The new server has no D: drive', '-AppRoot "C:\\CIRT Payroll"'],
+  ['PostgreSQL is on another machine or port', '-DbHost <address> -DbPort <port>'],
+  ['Use a different database name', '-DatabaseName <name>'],
+  ['Another site (e.g. Default Web Site) uses port 80', '-StopConflictingSites'],
+  ['PHP or PostgreSQL not found automatically', '-PhpExe "C:\\php\\php.exe"  -PgBin "C:\\Program Files\\PostgreSQL\\16\\bin"'],
+  ['Run again after fixing a problem', '-Force -ReplaceDatabase'],
+];
+document.getElementById('optRows').innerHTML = opts.map(r => `<tr><td>${esc(r[0])}</td><td><code>${esc(r[1])}</code></td></tr>`).join('');
+
+steps('s-after', [
+  {t: 'HTTPS certificate', d: 'Import the site certificate on the new server and select it in IIS Manager, site, Bindings.'},
+  {t: 'Website address', d: 'Point the website address (DNS) to the new server.'},
+  {t: 'Different server name or address?', d: 'Update APP_URL, CORS_ALLOWED_ORIGINS and SANCTUM_STATEFUL_DOMAINS in backend\\.env and the API_URL in frontend\\.env.local; then run npm run build in the frontend folder and restart both app pools. The restore prints the current values.', w: ['backend\\.env', 'frontend\\.env.local']},
+  {t: 'Named Windows accounts', d: 'If an app pool or service runs as a named account, set its password. The script lists these.'},
+  {t: 'Check the application', d: 'Log in, open Run Payroll and a payslip, and download one report.'},
+  {t: 'Backups on the new server', d: 'Schedule the daily backup again (command at the top), and delete D:\\CIRT-restore-stage.'},
+]);
+
+const src = [
+  ["backend\\.env", "CORS_ALLOWED_ORIGINS", "Website address staff type in the browser, e.g. http://192.168.10.5:8081", "1) Website address"],
+  ["backend\\.env", "SANCTUM_STATEFUL_DOMAINS", "The same address without http://, e.g. 192.168.10.5:8081", "worked out from 1)"],
+  ["frontend\\.env.local", "COOKIE_SECURE", "true for https://, false for http://", "worked out from 1)"],
+  ["backend\\.env", "APP_URL", "Address of the IIS site CIRT Payroll API, e.g. http://127.0.0.1:8000", "2) API address"],
+  ["frontend\\.env.local", "API_URL", "APP_URL followed by /api/v1", "worked out from 2)"],
+  ["backend\\.env", "DB_HOST, DB_PORT", "Where PostgreSQL runs: 127.0.0.1 and 5432 on the same server", "3) and 4)"],
+  ["backend\\.env", "DB_DATABASE, DB_USERNAME", "Database name and its login (credentials sheet)", "5) and 6)"],
+  ["backend\\.env", "DB_PASSWORD", "Password of that login (credentials sheet)", "7) hidden, typed twice"],
+  ["backend\\.env", "APP_KEY", "Secret key of the application", "made by the script"],
+  ["frontend\\.env.local", "AUTH_SECRET", "Secret that protects logins", "made by the script"],
+  ["backend\\.env", "APP_ENV, APP_DEBUG, LOG_LEVEL, APP_TIMEZONE", "production, false, warning, Asia/Kolkata", "fixed"],
+];
+document.getElementById("srcRows").innerHTML = src.map(r =>
+  `<tr><td><code>${esc(r[0])}</code></td><td><code>${esc(r[1])}</code></td><td>${esc(r[2])}</td><td>${esc(r[3])}</td></tr>`).join("");
+
+steps("s-src", [
+  {t: "Install the software", d: "IIS, PHP, Node.js and PostgreSQL, as in New server setup above."},
+  {t: "Copy the code", d: "source\\backend to D:\\CIRT Payroll\\backend; everything else in source\\ to D:\\CIRT Payroll\\frontend. Then composer install --no-dev in backend and npm ci in frontend.", r: ["source\\"], w: ["D:\\CIRT Payroll"]},
+  {t: "Write the settings: cirt-new-env.ps1 -CreateDatabase", d: "Asks the questions in the table above, makes APP_KEY and AUTH_SECRET, creates the database login and an empty database (asks the postgres password, hidden), tests the login, writes both files and runs php artisan config:cache. Nothing secret is printed. Existing files are never overwritten without -Force.", w: ["backend\\.env", "frontend\\.env.local", "PostgreSQL database"]},
+  {t: "Put the data in", d: "Your data: cirt-restore.ps1 -DatabaseOnly -Backup <latest daily .dump>. A brand-new empty system: php artisan migrate --force, then php artisan cirt:provision-payroll-admin.", r: ["D:\\CIRT-DB-Backups\\...dump"], w: ["PostgreSQL database"]},
+  {t: "Build the frontend", d: "npm run build in D:\\CIRT Payroll\\frontend. The frontend reads its settings when it is built.", w: ["frontend\\.next"]},
+  {t: "Set up IIS by hand", d: "App pools and sites CIRT Payroll API (backend\\public, PHP FastCGI) and CIRT Payroll Frontend, on the ports used in the addresses above. The IIS setup is not in the source; only a full backup carries it.", w: ["IIS"]},
+  {t: "Check and schedule backups", d: "Log in, open Run Payroll and a payslip, download one report. Schedule the daily backup."},
+]);
+
+const trouble = [
+  ['[FAIL] during the checks', 'Something is missing or already there (software, extension, database name, folder, port). Nothing was changed.', 'Fix that item and run the same command again.'],
+  ['Database ... already exists', 'This server already has a database with that name.', 'Add -ReplaceDatabase to drop it, or -DatabaseName with another name.'],
+  ['already uses http *:80:', 'Another IIS site (often Default Web Site) has the same port.', 'Add -StopConflictingSites.'],
+  ['IIS module missing', 'URL Rewrite, ARR, iisnode, HttpPlatformHandler or CGI is not installed.', 'Install the named add-on or IIS feature, run again.'],
+  ['PHP extensions missing', 'php.ini does not turn on what the old server had.', 'Use php.ini from the backup (php\\php.ini) or enable the listed extensions.'],
+  ['RESTORE STOPPED', 'A step after YES failed; the reason is shown above it.', 'Fix it, run again with -Force -ReplaceDatabase. The old folder is kept as <folder>.before-restore-<date>.'],
+  ['RESTORE FAILED (database only)', 'The restore did not complete; the safety copy was put back.', 'The application is as before. Send the screenshot.'],
+  ['Site does not answer yet', 'The site needs a moment, or the address uses a host name.', 'Open the address in a browser on the server; point DNS to the new server.'],
+];
+document.getElementById('troubleRows').innerHTML = trouble.map(r =>
+  `<tr><td><code>${esc(r[0])}</code></td><td>${esc(r[1])}</td><td>${esc(r[2])}</td></tr>`).join('');
+}
+</script>
+</body>
+</html>

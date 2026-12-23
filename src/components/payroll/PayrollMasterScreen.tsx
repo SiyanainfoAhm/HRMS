@@ -87,9 +87,11 @@ import {
 } from "@/lib/employeeValidators";
 import { DynamicPayrollFields } from "@/components/payroll/DynamicPayrollFields";
 import { DeactivateEmployeeDialog, type DeactivateEmployeeInput } from "@/components/payroll/DeactivateEmployeeDialog";
+import { downloadEmployeeRetirementBenefits } from "@/lib/postPayrollDownload";
 import { CpfCalculationSettingsForm } from "@/components/payroll/CpfCalculationSettingsForm";
 import { PaginationControls } from "@/components/ui/PaginationControls";
 import { useDebouncedValue } from "@/hooks/useDebouncedValue";
+import { useRefocusSearch } from "@/hooks/useRefocusSearch";
 import {
   buildPaginatedQuery,
   DEFAULT_PAGE_SIZE,
@@ -827,6 +829,8 @@ export function PayrollMasterScreen({ canManage = false }: Props) {
   const debouncedListSearch = useDebouncedValue(listSearch);
   const [uniquenessRows, setUniquenessRows] = useState<PayrollMasterUniqueRow[]>([]);
   const [loading, setLoading] = useState(true);
+  // Cursor back in the search box each time the list finishes refreshing.
+  useRefocusSearch("payroll-master-search", loading);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
 
@@ -2378,6 +2382,12 @@ export function PayrollMasterScreen({ canManage = false }: Props) {
           : status === "inactive" ? "Employee deactivated" : `Status set to ${status}`,
       );
       setDeactivateTarget(null);
+      // The Gratuity + Leave Encashment Excel downloads straight away (no Run Payroll month needed).
+      if (rb) {
+        void downloadEmployeeRetirementBenefits(targetId).catch((err: unknown) =>
+          showToast("error", err instanceof Error ? err.message : "Could not download the gratuity / leave encashment Excel."),
+        );
+      }
       // Opened from the Edit form's Status field: show the new status there too.
       if (formOpen && editing?.id === targetId) {
         setEditing({ ...editing, status });
@@ -2624,6 +2634,8 @@ export function PayrollMasterScreen({ canManage = false }: Props) {
       <AppCard padding={false} className="overflow-hidden">
         <div className="flex flex-wrap items-center gap-3 border-b border-slate-100 px-4 py-3">
           <Input
+            id="payroll-master-search"
+            type="search"
             className="max-w-xs"
             placeholder="Search code, name, email…"
             value={listSearch}
